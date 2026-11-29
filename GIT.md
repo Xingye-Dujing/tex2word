@@ -11,7 +11,7 @@
 | 分支 | `master` |
 | 远程 | **无**（`git remote -v` 为空，纯本地仓库） |
 | 身份 | `user.name=tex2word-local`，`user.email=local@example.com`（**仅本仓库 local**，未改全局；提交无签名 `verified=false`） |
-| 大小写 | `core.ignorecase=true`，`core.filemode=false`（Windows），`core.symlinks=false`，`core.autocrlf=true`（行尾 CRLF；`.cmd` 已是 ASCII + CRLF） |
+| 大小写 | `core.ignorecase=true`，`core.filemode=false`（Windows），`core.symlinks=false`，行尾 `core.autocrlf=true`（有效值 true；**非本仓库 local 设置**；`.cmd` 已是 ASCII + CRLF） |
 | 忽略 | 见 `.gitignore` |
 | 许可 | 仓库本身无 LICENSE；子目录 `upstream/tex2word/` 为 MIT（保留其 LICENSE） |
 
