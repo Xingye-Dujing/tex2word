@@ -2264,18 +2264,27 @@ class _Builder(FrontMatterMixin):
 
     def _tabular(self, node: LatexEnvironmentNode) -> ir.Table:
         # column spec is the first mandatory group argument of the environment
-        colspec, colwidths = _parse_colspec(_env_colspec(node))
+        env_name = getattr(node, "environmentname", "") or ""
+        env_colspec = _env_colspec(node)
+        spec_cols = _colspec_columns(env_colspec)
+        colspec = [a for _, a, _ in spec_cols]
+        colwidths = [w for _, _, w in spec_cols]
+        # tabularx X / tabulary L,C,R,J flexible columns
+        x_columns = [i for i, (t, _, _) in enumerate(spec_cols)
+                     if t in ("X", "L", "C", "R", "J")]
         booktabs = "\\toprule" in node.latex_verbatim() or "\\midrule" in node.latex_verbatim()
         nodes = node.nodelist
         caption: list[ir.Inline] | None = None
         label: str | None = None
-        if getattr(node, "environmentname", "") == "longtable":
+        if env_name == "longtable":
             nodes, caption, label = self._longtable_prep(nodes)
         rows = self._tabular_rows(nodes, len(colspec) or 1, colspec)
-        _format_numeric_cells(rows, _numeric_columns(_env_colspec(node)))
+        _format_numeric_cells(rows, _numeric_columns(env_colspec))
         return ir.Table(
             rows=rows, colspec=colspec, booktabs=booktabs, colwidths=colwidths,
             caption=caption, label=label,
+            full_width=env_name in ("tabularx", "tabulary"),
+            x_columns=x_columns,
         )
 
     def _longtable_prep(
@@ -3738,6 +3747,9 @@ def parse_document(
     doc.meta.abstract_name, doc.meta.abstract_form = _abstract_heading(
         builder.doc_class, source, doc.meta.language)
     _detect_fonts(doc, preamble)  # fontspec/xeCJK \setmainfont / \setCJK*font
+    _detect_heading_formats(doc, preamble)  # titlesec \titleformat font sizes
+    _detect_titlespacing(doc, preamble)     # titlesec \titlespacing
+    _detect_page_geometry(doc, preamble)  # a4paper / geometry package
     doc.meta.columns = _detect_columns(expanded)  # twocolumn / \twocolumn / multicols
     _resolve_bibliography(doc, builder, base_dir, report, csl_path)
     return doc, report
@@ -3782,6 +3794,191 @@ def _detect_fonts(doc: ir.Document, preamble: str) -> None:
         doc.meta.cjk_sans_font = cjk_sans
     if cjk_mono:
         doc.meta.cjk_mono_font = cjk_mono
+
+
+_TITLEFORMAT_LEVELS = {
+    "chapter": 1, "section": 2, "subsection": 3, "subsubsection": 4, "paragraph": 5,
+}
+
+
+def _detect_page_geometry(doc: ir.Document, preamble: str) -> None:
+    """Paper size + margins -> Word pgSz/pgMar, so the DOCX has the paper's page.
+
+    ``\\documentclass[a4paper]`` picks the paper; ``\\usepackage[...]{geometry}``
+    or ``\\geometry{...}`` sets margins (left/right/top/bottom, margin=, hmargin=,
+    vmargin=, header=, footer=). Unspecified keys keep the current defaults.
+    """
+    opts: list[str] = []
+    for pat in (
+        r"\\documentclass\s*\[([^\]]*)\]",
+        r"\\usepackage\s*\[([^\]]*)\]\s*\{geometry\}",
+        r"\\geometry\s*\{([^}]*)\}",
+    ):
+        for m in re.finditer(pat, preamble):
+            opts.extend(o.strip() for o in m.group(1).split(",") if o.strip())
+    if not opts:
+        return
+
+    def key_of(o: str) -> tuple[str, str]:
+        if "=" in o:
+            k, v = o.split("=", 1)
+            return k.strip().lower(), v.strip()
+        return o.strip().lower(), "true"
+
+    kv = [key_of(o) for o in opts]
+
+    _PAPER_TWIPS = {
+        "a4paper": (11906, 16838), "a4": (11906, 16838),
+        "letterpaper": (12240, 15840), "letter": (12240, 15840),
+        "a5paper": (8270, 11696), "a5": (8270, 11696),
+        "b5paper": (9971, 14145), "b5": (9971, 14145),
+        "legalpaper": (12240, 20160), "executivepaper": (10440, 15120),
+    }
+    paper = next((v for k, v in kv if k in ("paper", "papername")), None)
+    if paper is None:
+        paper = next((k for k, _ in kv if k in _PAPER_TWIPS), None)
+    size = _PAPER_TWIPS.get((paper or "").lower())
+    if size:
+        doc.meta.page_pgsz = {"w:w": str(size[0]), "w:h": str(size[1])}
+
+    margins = {"w:top": "1440", "w:right": "1440", "w:bottom": "1440", "w:left": "1440",
+               "w:header": "720", "w:footer": "720"}
+
+    def tw(v: str) -> int | None:
+        return _len_to_twips(v)
+
+    for key, value in kv:
+        if key == "margin":
+            n = tw(value)
+            if n is not None:
+                margins["w:top"] = margins["w:bottom"] = str(n)
+                margins["w:left"] = margins["w:right"] = str(n)
+        elif key in ("hmargin", "inner", "outer"):
+            n = tw(value)
+            if n is not None:
+                if key in ("hmargin", "inner"):
+                    margins["w:left"] = str(n)
+                if key in ("hmargin", "outer"):
+                    margins["w:right"] = str(n)
+        elif key == "vmargin":
+            n = tw(value)
+            if n is not None:
+                margins["w:top"] = margins["w:bottom"] = str(n)
+        elif key in ("left", "lmargin"):
+            n = tw(value)
+            if n is not None:
+                margins["w:left"] = str(n)
+        elif key in ("right", "rmargin"):
+            n = tw(value)
+            if n is not None:
+                margins["w:right"] = str(n)
+        elif key in ("top", "tmargin"):
+            n = tw(value)
+            if n is not None:
+                margins["w:top"] = str(n)
+        elif key in ("bottom", "bmargin"):
+            n = tw(value)
+            if n is not None:
+                margins["w:bottom"] = str(n)
+        elif key == "header":
+            n = tw(value)
+            if n is not None:
+                margins["w:header"] = str(n)
+        elif key in ("footer", "footskip"):
+            n = tw(value)
+            if n is not None:
+                margins["w:footer"] = str(n)
+    doc.meta.page_pgmar = margins
+
+
+_TWIPS_PER_INCH = 1440
+_LEN_TWIPS_RE = re.compile(r"^\s*(-?[\d.]+)\s*(cm|mm|in|pt|bp|pc|ex|em|dd|sp)?\s*$")
+
+
+def _len_to_twips(value: str) -> int | None:
+    """Convert a LaTeX length to twips (1pt = 20twips; 1cm = 567; 1in = 1440)."""
+    m = _LEN_TWIPS_RE.match(value.strip())
+    if not m:
+        return None
+    try:
+        num = float(m.group(1))
+    except ValueError:
+        return None
+    unit = (m.group(2) or "pt").lower()
+    per_unit = {
+        "pt": 20.0, "bp": 20.0 * 72.27 / 72.0, "pc": 240.0,
+        "cm": _TWIPS_PER_INCH / 2.54, "mm": _TWIPS_PER_INCH / 25.4,
+        "in": float(_TWIPS_PER_INCH), "ex": 20.0 * 4.3, "em": 20.0 * 10.0,
+        "dd": 20.0 * 1238.0 / 1157.0, "sp": 20.0 / 65536.0,
+    }.get(unit, 20.0)
+    return int(round(num * per_unit))
+
+
+def _detect_heading_formats(doc: ir.Document, preamble: str) -> None:
+    """titlesec heading sizes from the preamble.
+
+    ``\\titleformat{\\subsection}[block]{\\bfseries\\fontsize{10.5}{15}\\selectfont}``
+    makes the Word Heading 2 run 10.5pt instead of the built-in 13pt, so the
+    DOCX keeps the paper's heading hierarchy.
+    """
+    base = 0 if doc.book else -1  # book: chapter=1, section=2; article: section=1
+    for m in re.finditer(
+        r"\\titleformat\s*\*?\s*\{\s*\\(chapter|section|subsection|subsubsection|paragraph)\s*\}",
+        preamble,
+    ):
+        i = m.end()
+        n = len(preamble)
+        while i < n and preamble[i].isspace():
+            i += 1
+        if i < n and preamble[i] == "[":  # the optional shape group
+            close = preamble.find("]", i)
+            i = n if close < 0 else close + 1
+        while i < n and preamble[i].isspace():
+            i += 1
+        if i >= n or preamble[i] != "{":
+            continue
+        body, _ = _braced_group(preamble, i)
+        fs = re.search(r"\\fontsize\s*\{\s*([\d.]+)\s*\}", body)
+        if not fs:
+            continue
+        level = _TITLEFORMAT_LEVELS[m.group(1)] + base
+        if level < 1:
+            continue
+        try:
+            doc.meta.heading_sizes[level] = float(fs.group(1))
+        except ValueError:
+            continue
+
+
+def _detect_titlespacing(doc: ir.Document, preamble: str) -> None:
+    """titlesec ``\\titlespacing*{\\section}{left}{before}{after}`` -> spacing pt."""
+    for m in re.finditer(
+        r"\\titlespacing\s*\*?\s*\{\s*\\(chapter|section|subsection|subsubsection|paragraph)\s*\}"
+        r"\s*\{[^}]*\}\s*\{([^}]*)\}\s*\{([^}]*)\}",
+        preamble,
+    ):
+        before = _title_spacing_pt(m.group(2))
+        after = _title_spacing_pt(m.group(3))
+        if before is None or after is None:
+            continue
+        base = 0 if doc.book else -1
+        level = _TITLEFORMAT_LEVELS[m.group(1)] + base
+        if level >= 1:
+            doc.meta.heading_spacing[level] = (before, after)
+
+
+def _title_spacing_pt(value: str) -> float | None:
+    v = value.strip()
+    m = re.match(r"(-?[\d.]+)\s*(pt|cm|mm|in|em|ex)?$", v)
+    if not m:
+        return None
+    try:
+        num = float(m.group(1))
+    except ValueError:
+        return None
+    unit = (m.group(2) or "pt").lower()
+    return num * {"pt": 1.0, "cm": 28.4527, "mm": 2.84527, "in": 72.27,
+                  "em": 10.0, "ex": 4.3}.get(unit, 1.0)
 
 
 def _detect_language(preamble: str) -> str | None:

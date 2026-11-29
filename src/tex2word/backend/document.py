@@ -9,7 +9,9 @@ abort).
 from __future__ import annotations
 
 import hashlib
+import unicodedata
 from dataclasses import dataclass
+from dataclasses import fields as _dc_fields
 from dataclasses import replace as _replace
 from typing import Any
 
@@ -121,6 +123,7 @@ class DocumentWriter:
         zotero.reset_ids()
         self._labels = doc.labels
         self._cref = doc.cref or {}
+        self._doc = doc
         # CJK glyphs inside math get the document's East-Asian font (xeCJK).
         self.math.cjk_font = doc.meta.cjk_main_font or doc.meta.cjk_sans_font
         for block in doc.blocks:
@@ -313,6 +316,19 @@ class DocumentWriter:
         self._inlines(block.inlines, p)
         if start is not None:
             p.append(fields.bookmark_end_for(start))
+        size_pt = self._doc.meta.heading_sizes.get(block.level)
+        if size_pt:
+            _set_run_size(p, int(round(size_pt * 2)))
+        spacing = self._doc.meta.heading_spacing.get(block.level)
+        if spacing is not None:
+            before, after = spacing
+            ppr = p.find(_qn("w:pPr"))
+            assert ppr is not None
+            sp = ppr.find(_qn("w:spacing"))
+            if sp is None:
+                sp = sub(ppr, "w:spacing")
+            sp.set(_qn("w:before"), str(int(round(before * 20))))
+            sp.set(_qn("w:after"), str(int(round(after * 20))))
         body.append(p)
 
     def _math_block(self, block: ir.MathBlock, body: _Element) -> None:
@@ -536,12 +552,21 @@ class DocumentWriter:
             col_tw = int(self.text_width_emu / 635 / max(ncols, 1))
             widths: list[int | None] = [col_tw] * ncols
         else:
-            sub(tpr, "w:tblW", **{"w:w": "0", "w:type": "auto"})
+            widths = self._table_col_widths(block, ncols)
+            # CT_TblPr order: tblW, then tblBorders, then tblLayout
+            sub(tpr, "w:tblW", **{"w:w": str(sum(widths)), "w:type": "dxa"})
             borders = sub(tpr, "w:tblBorders")
-            for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
-                sub(borders, f"w:{side}", **{"w:val": "single", "w:sz": "4", "w:color": "auto"})
-            # p{width} column widths -> twips (dxa); 914400 EMU = 1440 twips.
-            widths = [int(w / 635) if w else None for w in block.colwidths]
+            if block.booktabs:
+                # booktabs \toprule/\midrule/\bottomrule -> three-line table:
+                # no vertical rules, no inside grid; a single rule under the header
+                sub(borders, "w:top", **{"w:val": "single", "w:sz": "8", "w:color": "auto"})
+                sub(borders, "w:bottom", **{"w:val": "single", "w:sz": "8", "w:color": "auto"})
+                for side in ("left", "right", "insideV", "insideH"):
+                    sub(borders, f"w:{side}", **{"w:val": "nil"})
+            else:
+                for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
+                    sub(borders, f"w:{side}", **{"w:val": "single", "w:sz": "4", "w:color": "auto"})
+            sub(tpr, "w:tblLayout", **{"w:type": "fixed"})
         grid = sub(tbl, "w:tblGrid")
         for i in range(ncols):
             w = widths[i] if i < len(widths) else None
@@ -582,6 +607,62 @@ class DocumentWriter:
         if block.caption is not None and not block.caption_above:
             body.append(self._caption("Table", block.caption, block.label,
                                       numbered=block.caption_numbered))
+
+    def _table_col_widths(self, block: ir.Table, ncols: int) -> list[int]:
+        """Per-column widths in twips, always complete and clamped to the text column."""
+        raw = list(block.colwidths)[:ncols]
+        raw += [None] * (ncols - len(raw))
+        tw: list[int | None] = [int(w / 635) if w else None for w in raw]
+        text_tw = max(int(self.text_width_emu / 635), 1000)
+        cell_pad = 216  # two cell margins
+        natural = self._natural_col_widths(block, ncols, cell_pad)
+
+        if block.full_width:
+            # tabularx/tabulary span the text column: X/L/C/R columns share
+            # whatever the fixed p{} and natural non-flexible ones leave.
+            flex = list(block.x_columns) or [i for i, w in enumerate(tw) if not w]
+            flex = [i for i in flex if i < ncols]
+            for i in range(ncols):
+                if tw[i] is None and i not in flex:
+                    tw[i] = natural[i]
+            fixed = sum(w for i, w in enumerate(tw) if w and i not in flex)
+            if flex:
+                share = max((text_tw - fixed) // len(flex), 500)
+                for i in flex:
+                    tw[i] = share
+        else:
+            for i, w in enumerate(tw):
+                if not w:
+                    tw[i] = natural[i]
+
+        widths = [w or cell_pad for w in tw]
+        total = sum(widths)
+        if total > text_tw:
+            # shrink proportionally but never below a usable floor
+            scale = text_tw / total
+            widths = [max(int(w * scale), 400) for w in widths]
+        return widths
+
+    def _natural_col_widths(self, block: ir.Table, ncols: int, cell_pad: int) -> list[int]:
+        """LaTeX natural width of each unwrapped (l/c/r) column, in twips."""
+        longest = [1] * ncols
+        for row in block.rows:
+            col = 0
+            for cell in row.cells:
+                if col >= ncols:
+                    break
+                parts: list[str] = []
+                _node_text(cell, parts)
+                text = "".join(parts)
+                for line in text.split("\n"):
+                    units = sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1
+                                for ch in line)
+                    longest[col] = max(longest[col], units)
+                col += cell.colspan
+        # ~10pt per half-width character at body size, plus a little slack
+        width_tw = int(round(10.5 * 10))
+        return [min(max(units * width_tw + cell_pad, cell_pad + 200), 12000)
+                for units in longest]
 
     def _table_cell(self, tr: _Element, cell: ir.TableCell, width: int | None = None) -> None:
         tc = sub(tr, "w:tc")
@@ -1656,6 +1737,41 @@ def _figure_bookmark(fig: ir.Figure) -> str | None:
     from ..transforms.crossref import figure_bookmark
 
     return figure_bookmark(fig)
+
+
+def _node_text(node, out: list[str]) -> None:
+    """Collect ir.Text values from any dataclass/list tree."""
+    if isinstance(node, ir.Text):
+        out.append(node.value)
+        return
+    if isinstance(node, list):
+        for x in node:
+            _node_text(x, out)
+        return
+    try:
+        fields = _dc_fields(node)
+    except TypeError:
+        return
+    for f in fields:
+        v = getattr(node, f.name, None)
+        if isinstance(v, list):
+            _node_text(v, out)
+        elif isinstance(v, ir.Node):
+            _node_text(v, out)
+
+
+def _set_run_size(p: _Element, half_points: int) -> None:
+    """Force every run in ``p`` to ``half_points`` (and w:szCs), overriding styles."""
+    for r in p.iter(_qn("w:r")):
+        rpr = r.find(_qn("w:rPr"))
+        if rpr is None:
+            rpr = el("w:rPr")
+            r.insert(0, rpr)
+        for tag in ("w:sz", "w:szCs"):
+            sz = rpr.find(_qn(tag))
+            if sz is None:
+                sz = sub(rpr, tag)
+            sz.set(_qn("w:val"), str(half_points))
 
 
 def _qn(tag: str) -> str:

@@ -301,6 +301,11 @@ class Table(Node):
     #: a borderless, full-width layout grid (side-by-side minipages), not a data
     #: table: no rules, equal-width columns across the text column.
     layout: bool = False
+    #: a tabularx/tabulary: the table spans the text column and its flexible
+    #: columns share whatever width the fixed ones leave.
+    full_width: bool = False
+    #: 0-based indices of the flexible X / L / C / R columns
+    x_columns: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -464,11 +469,18 @@ class DocumentMeta(Node):
     language: str | None = None  # BCP-47 document language (from babel/polyglossia)
     running_head: str | None = None  # \markboth/\markright/\title[short] running head
     columns: int = 1  # body column count (\documentclass[twocolumn]/\twocolumn)
-    # XeLaTeX/fontspec + xeCJK font selection (from the preamble).
+    #: XeLaTeX/fontspec + xeCJK font selection (from the preamble).
     main_font: str | None = None  # \setmainfont -> Latin ascii/hAnsi default
     cjk_main_font: str | None = None  # \setCJKmainfont -> East-Asian default (eastAsia)
     cjk_sans_font: str | None = None  # \setCJKsansfont -> East-Asian font for headings
     cjk_mono_font: str | None = None  # \setCJKmonofont -> East-Asian font for code
+    #: titlesec \titleformat sizes: heading level -> font size in pt
+    heading_sizes: dict[int, float] = field(default_factory=dict)
+    #: titlesec \titlespacing: heading level -> (space before pt, space after pt)
+    heading_spacing: dict[int, tuple[float, float]] = field(default_factory=dict)
+    #: output page geometry from \documentclass paper option + geometry package
+    page_pgsz: dict[str, str] | None = None   # {"w:w":..,"w:h":..}
+    page_pgmar: dict[str, str] | None = None  # {"w:top":..,"w:right":..,...}
 
 
 @dataclass

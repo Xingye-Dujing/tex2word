@@ -94,8 +94,12 @@ def convert_source(
         number_by_section=number_by_section,
         citation_mode=citation_mode,
         columns=effective_columns,
-        page_pgsz=reference.page_pgsz if reference else None,
-        page_pgmar=reference.page_pgmar if reference else None,
+        page_pgsz=(
+            reference.page_pgsz if reference else None
+        ) or doc.meta.page_pgsz,
+        page_pgmar=(
+            reference.page_pgmar if reference else None
+        ) or doc.meta.page_pgmar,
         header_footer_refs=hf_refs,
         preamble=preamble,
     )

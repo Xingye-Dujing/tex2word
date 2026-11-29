@@ -52,7 +52,7 @@ _KEEP_USEPACKAGE = re.compile(
 )
 # fontspec/xeCJK lines only make sense under a Unicode engine. (The \b belongs
 # to the \set...font alternative: after "}" it could never match.)
-_KEEP_FONT = re.compile(r"^\s*\\(usepackage\b[^\n]*\{(fontspec|xeCJK)\}|set(main|CJK\w*)font\b)")
+_KEEP_FONT = re.compile(r"^\s*\\(usepackage\b[^\n]*\{(fontspec|xeCJK|ctex)\}|set(main|CJK\w*)font\b)")
 # Text-font/encoding packages, kept for pdflatex so node text uses the paper's
 # font (label widths then match the original layout).
 _KEEP_PDF_FONT = re.compile(
@@ -62,7 +62,7 @@ _KEEP_PDF_FONT = re.compile(
 )
 # A preamble that needs a Unicode engine.
 _UNICODE_PREAMBLE = re.compile(
-    r"\\usepackage\b[^\n]*\{[^}]*\b(fontspec|xeCJK|unicode-math|polyglossia)\b"
+    r"\\usepackage\b[^\n]*\{[^}]*\b(fontspec|xeCJK|ctex|unicode-math|polyglossia)\b"
 )
 # Figure-local definitions outside the pictures that they may rely on.
 _LOCAL_DEF = re.compile(
@@ -295,7 +295,13 @@ def render_picture(
             if os.path.exists(pdf):
                 result = rasterize_pdf(pdf, dpi=dpi)
                 if result is not None:
-                    return result
+                    data, w, h = result
+                    # the PNG is rendered at ``dpi``; Word places images at 96dpi
+                    # natural size, so report the physical size in 96dpi px and
+                    # let it downsample -- keeps the picture's real size, not
+                    # (dpi/96)x too big.
+                    scale = 96.0 / dpi
+                    return (data, max(int(round(w * scale)), 1), max(int(round(h * scale)), 1))
                 _debug(f"{engine}: produced a PDF but rasterisation failed")
             else:
                 _debug_compile_failure(tmp, proc, engine)
