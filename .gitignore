@@ -1,4 +1,4 @@
-# Python
+﻿# Python
 .venv/
 __pycache__/
 *.pyc
@@ -11,6 +11,7 @@ __pycache__/
 # generated deliverables
 output/
 
-# nested repository: our tex2word fork lives in its own git repo
 # (see upstream/tex2word; it has its own commits). Not tracked here.
-upstream/
+
+.gitmodules-forks/
+
