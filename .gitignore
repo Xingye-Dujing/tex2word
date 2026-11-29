@@ -10,8 +10,3 @@ __pycache__/
 
 # generated deliverables
 output/
-
-# (see upstream/tex2word; it has its own commits). Not tracked here.
-
-.gitmodules-forks/
-
