@@ -1,0 +1,33 @@
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{xeCJK}
+\setCJKmainfont{SimSun}
+\renewcommand{\figurename}{图}
+\renewcommand{\tablename}{表}
+\renewcommand{\refname}{参考文献}
+\begin{document}
+\section{测试}
+见图~\ref{fig:a} 与表~\ref{tab:a}。
+
+\begin{figure}[htbp]
+  \centering
+  \fbox{占位}
+  \caption{示例图}
+  \label{fig:a}
+\end{figure}
+
+\begin{table}[htbp]
+  \centering
+  \caption{示例表}
+  \label{tab:a}
+  \begin{tabular}{lc}
+    \hline
+    A & B \\
+    \hline
+    1 & 2 \\
+    \hline
+  \end{tabular}
+\end{table}
+
+\noindent 行内公式 $a \mid b$ 与 $\{x \mid x>0\}$。
+\end{document}

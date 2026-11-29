@@ -1,0 +1,16 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# caches & scratch (all on E:, nothing on C:)
+.cache/
+.tmp/
+
+# generated deliverables
+output/
+
+# nested repository: our tex2word fork lives in its own git repo
+# (see upstream/tex2word; it has its own commits). Not tracked here.
+upstream/

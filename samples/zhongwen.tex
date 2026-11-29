@@ -1,0 +1,86 @@
+\documentclass[UTF8]{article}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usepackage{xeCJK}
+\setmainfont{Times New Roman}
+\setCJKmainfont{SimSun}
+\setCJKsansfont{SimHei}
+
+\title{基于深度学习的文本分类方法研究}
+\author{张三\thanks{通信作者：zhangsan@example.com} \and 李四}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+本文提出一种改进的文本分类方法，在中文语料上的准确率达到 93.5\%。
+实验结果验证了该方法的有效性。
+\end{abstract}
+
+\tableofcontents
+
+\section{引言}
+文本分类是自然语言处理的基础任务之一\cite{li2019bert}。
+近年来，预训练语言模型显著提升了分类性能。
+
+\section{方法}
+\subsection{模型结构}
+给定输入序列 $x = (x_1, x_2, \ldots, x_n)$，模型输出类别的概率分布：
+\begin{equation}
+  p(y \mid x) = \frac{\exp(\mathbf{w}_y^\top \mathbf{h}_x)}{\sum_{y' \in \mathcal{Y}} \exp(\mathbf{w}_{y'}^\top \mathbf{h}_x)}
+  \label{eq:softmax}
+\end{equation}
+其中 $\mathbf{h}_x$ 是句向量表示。由公式~\eqref{eq:softmax} 可见，分母对所有类别归一化。
+
+\subsection{训练目标}
+采用交叉熵损失：
+\[
+  \mathcal{L} = -\sum_{i=1}^{N} \log p(y_i \mid x_i)
+\]
+
+\section{实验}
+\subsection{数据集}
+实验数据统计见表~\ref{tab:data}。
+
+\begin{table}[htbp]
+  \centering
+  \caption{数据集统计}
+  \label{tab:data}
+  \begin{tabular}{lrr}
+    \toprule
+    数据集 & 训练样本 & 测试样本 \\
+    \midrule
+    THUCNews & 50000 & 10000 \\
+    TNEWS    & 40000 & 8000  \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{结果}
+不同方法的准确率对比如图~\ref{fig:acc} 所示。
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}
+    \draw[->] (0,0) -- (4,0) node[right] {方法};
+    \draw[->] (0,0) -- (0,3) node[above] {准确率};
+    \draw[fill=blue!30] (0.3,0) rectangle (1.0,2.2);
+    \draw[fill=red!30]  (1.5,0) rectangle (2.2,2.8);
+  \end{tikzpicture}
+  \caption{不同方法的准确率对比}
+  \label{fig:acc}
+\end{figure}
+
+方法的整体流程可概括为：数据预处理、特征抽取、分类器训练与评估四个阶段。
+
+\section{结论}
+本文提出的方法在中文文本分类任务上表现良好，后续将探索多模态场景。
+
+\bibliographystyle{plain}
+\bibliography{refs}
+
+\end{document}
