@@ -1047,7 +1047,8 @@ class DocumentWriter:
             # \caption*: no counter/SEQ, no "Figure N:" prefix -- just the text.
             self._inlines(caption, p)
             return p
-        p.append(self._run(f"{counter} "))
+        name = self._doc.meta.caption_names.get(counter.lower(), counter)
+        p.append(self._run(f"{name} "))
         name = bookmark or (_bookmark_for(label) if label else None)
         start = None
         if name:
@@ -1057,7 +1058,8 @@ class DocumentWriter:
             p.append(run)
         if start is not None:
             p.append(fields.bookmark_end_for(start))
-        p.append(self._run(": "))
+        sep = self._doc.meta.caption_sep if self._doc else ": "
+        p.append(self._run(sep))
         self._inlines(caption, p)
         return p
 
@@ -1073,7 +1075,7 @@ class DocumentWriter:
         sub(sdtpr, "w:tag", **{"w:val": BIB_SDT_TAG})
         content = sub(sdt, "w:sdtContent")
         heading = self._styled_paragraph("Heading1")
-        heading.append(self._run("References"))
+        heading.append(self._run(self._doc.meta.ref_name if self._doc else "References"))
         content.append(heading)
         zotero = self.citation_mode == "zotero"
         for i, item in enumerate(block.entries, start=1):

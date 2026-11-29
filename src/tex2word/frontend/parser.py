@@ -1817,19 +1817,27 @@ class _Builder(FrontMatterMixin):
         return None
 
     def _thebibliography(self, node: LatexEnvironmentNode) -> ir.Bibliography:
-        """Parse a ``thebibliography`` env's ``\\bibitem`` entries into CSL items."""
+        """Parse a ``thebibliography`` env's ``\\bibitem`` entries into CSL items.
+
+        A manual ``thebibliography`` prints its list unconditionally, so the
+        parsed entries are returned for rendering *and* kept for citation
+        resolution.
+        """
         key: str | None = None
         buf: list = []
         order = 0
+        collected: list[ir.CSLItem] = []
 
         def flush() -> None:
             nonlocal order
             if key is not None:
                 text = _inlines_to_text(self.inlines(buf))
                 order += 1
-                self.thebib_items[key] = ir.CSLItem(
+                item = ir.CSLItem(
                     id=key, type="document", csl_fields={"note": text, "_order": order}
                 )
+                self.thebib_items[key] = item
+                collected.append(item)
             buf.clear()
 
         for child in node.nodelist:
@@ -1839,7 +1847,7 @@ class _Builder(FrontMatterMixin):
             elif key is not None:
                 buf.append(child)
         flush()
-        return ir.Bibliography(entries=[], style="numeric")
+        return ir.Bibliography(entries=list(collected), style="numeric")
 
     def _list(
         self, node: LatexEnvironmentNode, ordered: bool, description: bool = False
@@ -3749,6 +3757,7 @@ def parse_document(
     _detect_fonts(doc, preamble)  # fontspec/xeCJK \setmainfont / \setCJK*font
     _detect_heading_formats(doc, preamble)  # titlesec \titleformat font sizes
     _detect_titlespacing(doc, preamble)     # titlesec \titlespacing
+    _detect_caption_setup(doc, preamble)    # caption package \captionsetup
     _detect_page_geometry(doc, preamble)  # a4paper / geometry package
     doc.meta.columns = _detect_columns(expanded)  # twocolumn / \twocolumn / multicols
     _resolve_bibliography(doc, builder, base_dir, report, csl_path)
@@ -3799,6 +3808,51 @@ def _detect_fonts(doc: ir.Document, preamble: str) -> None:
 _TITLEFORMAT_LEVELS = {
     "chapter": 1, "section": 2, "subsection": 3, "subsubsection": 4, "paragraph": 5,
 }
+
+
+def _detect_caption_setup(doc: ir.Document, preamble: str) -> None:
+    """caption package + renewed names.
+
+    ``\\captionsetup[figure]{name=图,labelsep=quad,...}``, ``\\captionsetup{...}``,
+    ``\\renewcommand{\\figurename}{图}``, ``\\renewcommand{\\tablename}{表}``,
+    ``\\renewcommand{\\refname}{参考文献}``.
+    """
+    # \renewcommand{\figurename}{图} / \figurename{图}
+    for tex_name, key in (("figurename", "figure"), ("tablename", "table")):
+        m = re.search(r"\\(?:renewcommand|def|providecommand)\s*\{?\s*\\" + tex_name + r"\s*\}?\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}", preamble)
+        if m and m.group(1).strip():
+            doc.meta.caption_names[key] = m.group(1).strip()
+    m = re.search(r"\\(?:renewcommand|def|providecommand)\s*\{?\s*\\refname\s*\}?\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}", preamble)
+    if m and m.group(1).strip():
+        doc.meta.ref_name = m.group(1).strip()
+
+    _LABELSEP = {
+        "quad": " ", "space": " ", "colon": ": ", "period": ". ", "endash": " – ",
+        "emdash": " — ", "hang": " ", "newline": " ", "none": "",
+    }
+    for m in re.finditer(r"\\captionsetup\s*(?:\[([^\]]*)\])?\s*\{([^}]*)\}", preamble):
+        scope = (m.group(1) or "").strip().lower()
+        keys = _split_options(m.group(2))
+        name = keys.get("name")
+        sep = keys.get("labelsep")
+        if name:
+            scopes = ("figure", "table") if not scope else tuple(scope.split())
+            for s in scopes:
+                if s in ("figure", "table"):
+                    doc.meta.caption_names[s] = name
+        if sep and sep.lower() in _LABELSEP:
+            doc.meta.caption_sep = _LABELSEP[sep.lower()]
+
+
+def _split_options(body: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for part in body.split(","):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            out[k.strip().lower()] = v.strip().strip("{}")
+        elif part.strip():
+            out[part.strip().lower()] = "true"
+    return out
 
 
 def _detect_page_geometry(doc: ir.Document, preamble: str) -> None:
@@ -4131,6 +4185,18 @@ def _resolve_bibliography(
     if items or builder.bib_files or builder.thebib_items or nocite:
         resolve_citations(doc, items, style, report,
                           csl_path=csl_path, nocite_keys=nocite)
+        if builder.thebib_items:
+            # a manual `thebibliography` prints its whole list regardless of
+            # which keys are cited; resolve_citations only fills cited entries,
+            # so restore the full manual list in source order.
+            ordered = sorted(
+                builder.thebib_items.values(),
+                key=lambda it: it.csl_fields.get("_order", 0),
+            )
+            placeholder = next((b for b in doc.blocks if isinstance(b, ir.Bibliography)), None)
+            if placeholder is not None:
+                placeholder.entries = list(ordered)
+                placeholder.style = style
 
 
 def _load_bbl(base_dir: str) -> dict[str, ir.CSLItem]:

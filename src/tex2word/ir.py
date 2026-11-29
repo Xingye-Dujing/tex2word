@@ -478,6 +478,12 @@ class DocumentMeta(Node):
     heading_sizes: dict[int, float] = field(default_factory=dict)
     #: titlesec \titlespacing: heading level -> (space before pt, space after pt)
     heading_spacing: dict[int, tuple[float, float]] = field(default_factory=dict)
+    #: caption package: float type -> caption label (\captionsetup[figure]{name=图})
+    caption_names: dict[str, str] = field(default_factory=dict)
+    #: caption package labelsep (quad->" ", colon->": ", ...) between N and text
+    caption_sep: str = ": "
+    #: \renewcommand{\refname}{...}: the bibliography heading
+    ref_name: str = "References"
     #: output page geometry from \documentclass paper option + geometry package
     page_pgsz: dict[str, str] | None = None   # {"w:w":..,"w:h":..}
     page_pgmar: dict[str, str] | None = None  # {"w:top":..,"w:right":..,...}
