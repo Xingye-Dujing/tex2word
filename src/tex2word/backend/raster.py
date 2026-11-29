@@ -12,7 +12,7 @@ from __future__ import annotations
 import io
 from functools import lru_cache
 
-DEFAULT_DPI = 200
+DEFAULT_DPI = 600
 
 
 @lru_cache(maxsize=1)
@@ -54,8 +54,17 @@ def rasterize_pdf(path: str, dpi: int = DEFAULT_DPI) -> tuple[bytes, int, int] |
 
 
 def rasterize(path: str, fmt: str, dpi: int = DEFAULT_DPI) -> tuple[bytes, int, int] | None:
-    """Rasterise a vector image of the given format, or ``None`` if unsupported."""
+    """Rasterise a vector image of the given format, or ``None`` if unsupported.
+
+    The PNG is rendered at ``dpi``; the returned size is in 96dpi px (physical
+    size) so Word places it at its real size and samples down, not blown up.
+    """
     if fmt == "pdf":
-        return rasterize_pdf(path, dpi)
+        result = rasterize_pdf(path, dpi)
+        if result is None:
+            return None
+        data, w, h = result
+        scale = 96.0 / dpi
+        return data, max(int(round(w * scale)), 1), max(int(round(h * scale)), 1)
     # EPS/PS need Ghostscript; not bundled (see SPRINT-V1/05-uat-backlog.md B1).
     return None

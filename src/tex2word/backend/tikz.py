@@ -241,7 +241,7 @@ def available_engines() -> list[str]:
 
 
 def render(
-    source: str, preamble: str = "", *, dpi: int = 220, timeout: int = 60
+    source: str, preamble: str = "", *, dpi: int = 600, timeout: int = 60
 ) -> tuple[bytes, int, int] | None:
     """Compile the first picture in ``source`` to a cropped PNG (or ``None``)."""
     picture = extract_picture(source)
@@ -251,7 +251,7 @@ def render(
 
 
 def render_picture(
-    picture: str, source: str = "", preamble: str = "", *, dpi: int = 220,
+    picture: str, source: str = "", preamble: str = "", *, dpi: int = 600,
     timeout: int = 60,
 ) -> tuple[bytes, int, int] | None:
     """Compile one ``picture`` (taken from the figure ``source``) to a cropped
