@@ -53,6 +53,10 @@ def main(argv: list[str] | None = None) -> int:
         help="render math that can't become OMML as an image (needs TeX or matplotlib)",
     )
     conv.add_argument(
+        "--vector-figures", action="store_true",
+        help="embed TikZ/PDF figures as vector SVG (PNG kept as fallback; needs pdftocairo)",
+    )
+    conv.add_argument(
         "--csl", metavar="STYLE.csl", default=None,
         help="format citations/bibliography with a real CSL engine against this "
              ".csl style (needs the 'csl' extra: uv sync --extra csl)",
@@ -191,6 +195,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
             columns=args.columns,
             frontend=args.frontend,
             math_image_fallback=args.math_image_fallback,
+            vector_figures=args.vector_figures,
             csl=args.csl,
             reference_doc=args.reference_doc,
             language=args.lang,

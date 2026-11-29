@@ -240,6 +240,50 @@ def available_engines() -> list[str]:
     return [e for e in _ENGINES if shutil.which(e)]
 
 
+def render_picture_svg(
+    picture: str, source: str = "", preamble: str = "", *, timeout: int = 60
+) -> bytes | None:
+    """Compile one ``picture`` to a cropped standalone PDF then emit **vector SVG**.
+
+    Uses ``pdftocairo -svg`` (Poppler, shipped with MiKTeX/TeX Live). ``None``
+    if no Unicode engine or pdftocairo is available, or compilation fails.
+    """
+    engines = engine_order(picture, preamble)
+    if not engines or shutil.which("pdftocairo") is None:
+        return None
+    local = _figure_definitions(source) if source else ""
+    if local:
+        preamble = f"{preamble}\n{local}"
+    with tempfile.TemporaryDirectory() as tmp:
+        pdf = os.path.join(tmp, "pic.pdf")
+        out = os.path.join(tmp, "pic.svg")
+        for engine in engines:
+            tex = build_standalone(picture, preamble, unicode_engine=engine in _UNICODE_ENGINES)
+            with open(os.path.join(tmp, "pic.tex"), "w", encoding="utf-8") as fh:
+                fh.write(tex)
+            if os.path.exists(pdf):
+                os.remove(pdf)
+            try:
+                subprocess.run(
+                    [engine, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", "pic.tex"],
+                    cwd=tmp, capture_output=True, timeout=timeout, check=False,
+                    env={**os.environ, "openout_any": "p", "shell_escape": "f"},
+                )
+                subprocess.run(
+                    ["pdftocairo", "-svg", pdf, out], capture_output=True, timeout=timeout, check=False
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            for cand in (out, out + ".svg"):
+                if os.path.exists(cand):
+                    with open(cand, "rb") as fh:
+                        data = fh.read()
+                    if data.strip().startswith(b"<"):
+                        return data
+                    os.remove(cand)
+    return None
+
+
 def render(
     source: str, preamble: str = "", *, dpi: int = 600, timeout: int = 60
 ) -> tuple[bytes, int, int] | None:

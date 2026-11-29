@@ -1,4 +1,4 @@
-"""End-to-end orchestration: LaTeX source -> IR -> transforms -> .docx."""
+﻿"""End-to-end orchestration: LaTeX source -> IR -> transforms -> .docx."""
 
 from __future__ import annotations
 
@@ -33,6 +33,7 @@ def convert_source(
     columns: int = 1,
     frontend: str = "pure",
     math_image_fallback: bool = False,
+    vector_figures: bool = False,
     csl: str | None = None,
     reference_doc: str | None = None,
     language: str | None = None,
@@ -102,6 +103,7 @@ def convert_source(
         ) or doc.meta.page_pgmar,
         header_footer_refs=hf_refs,
         preamble=preamble,
+        vector_figures=vector_figures,
     )
     document_xml = writer.build(doc)
     if language is not None:
@@ -228,6 +230,7 @@ def convert_file(
     columns: int = 1,
     frontend: str = "pure",
     math_image_fallback: bool = False,
+    vector_figures: bool = False,
     csl: str | None = None,
     reference_doc: str | None = None,
     language: str | None = None,
@@ -239,7 +242,7 @@ def convert_file(
     result = convert_source(
         source, base_dir, embed_manifest=embed_manifest,
         number_by_section=number_by_section, citation_mode=citation_mode,
-        columns=columns, frontend=frontend, math_image_fallback=math_image_fallback,
+        columns=columns, frontend=frontend, math_image_fallback=math_image_fallback, vector_figures=vector_figures,
         csl=csl, reference_doc=reference_doc, language=language,
     )
 

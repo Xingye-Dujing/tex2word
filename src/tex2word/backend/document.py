@@ -67,6 +67,7 @@ class DocumentWriter:
         page_pgmar: dict[str, str] | None = None,
         header_footer_refs: list[tuple[str, str, str]] | None = None,
         preamble: str = "",
+        vector_figures: bool = False,
     ) -> None:
         self.report = report
         self.base_dir = base_dir
@@ -75,6 +76,8 @@ class DocumentWriter:
         self.number_by_section = number_by_section
         self.citation_mode = citation_mode
         self.columns = max(columns, 1)
+        #: embed TikZ/PDF-figure vector SVG alongside the PNG fallback
+        self.vector_figures = vector_figures
         #: page geometry (from a --reference-doc), or None for the built-in default.
         self.page_pgsz = page_pgsz
         self.page_pgmar = page_pgmar
@@ -741,6 +744,7 @@ class DocumentWriter:
         """
         if not block.source:
             return []
+        vector = self.vector_figures
         try:
             from . import raster, tikz
 
@@ -748,6 +752,10 @@ class DocumentWriter:
             results = [
                 tikz.render_picture(pic, block.source, self.preamble) for pic in pictures
             ]
+            svgs: list[bytes | None] = (
+                [tikz.render_picture_svg(pic, block.source, self.preamble) for pic in pictures]
+                if vector else [None] * len(pictures)
+            )
         except Exception:  # never let a render bug abort the conversion
             return []
         if not pictures and not any(f"\\begin{{{env}}}" in block.source
@@ -765,7 +773,7 @@ class DocumentWriter:
                 reason = "the TikZ compile failed (set TEX2WORD_TIKZ_DEBUG=1 to see the log)"
             self.report.warn("figure", f"TikZ figure not rendered: {reason}")
         out: list[_Element] = []
-        for result in results:
+        for idx, result in enumerate(results):
             if result is None:
                 continue
             data, w, h = result
@@ -773,7 +781,9 @@ class DocumentWriter:
             p = self._styled_paragraph("Normal")
             self._set_align(p, "center")
             r = el("w:r")
-            r.append(self._register_and_draw(data, images.ImageInfo("png", w, h), "tikz.png"))
+            svg_bytes = svgs[idx] if idx < len(svgs) else None
+            r.append(self._register_and_draw(
+                data, images.ImageInfo("png", w, h), "tikz.png", svg_bytes=svg_bytes))
             p.append(r)
             out.append(p)
         return out
@@ -878,6 +888,7 @@ class DocumentWriter:
     def _register_and_draw(
         self, data: bytes, info: images.ImageInfo, name: str,
         max_width_emu: int | None = None, image: ir.Image | None = None,
+        svg_bytes: bytes | None = None,
     ) -> _Element:
         # dedup identical image bytes -> one media part + one relationship,
         # referenced by every drawing that uses it.
@@ -903,7 +914,19 @@ class DocumentWriter:
         rot = self._rotation(image)
         src_rect = self._src_rect(info, image)
         alt = (image.alt if image and image.alt else name)
-        return self._drawing(rel_id, cx, cy, draw_id, name, rot=rot, src_rect=src_rect, alt=alt)
+        svg_rel: str | None = None
+        if svg_bytes:
+            self._image_counter += 1
+            n = self._image_counter
+            svg_rel = f"rIdImg{n}"
+            self.media[f"word/media/image{n}.svg"] = svg_bytes
+            self.document_rels.append(
+                f'<Relationship Id="{svg_rel}" Type="{_IMAGE_REL_TYPE}" '
+                f'Target="media/image{n}.svg"/>'
+            )
+        return self._drawing(
+            rel_id, cx, cy, draw_id, name, rot=rot, src_rect=src_rect, alt=alt, svg_rel=svg_rel
+        )
 
     def _text_box_emu(self) -> tuple[int, int]:
         """The output page's text column (width, height) in EMU, from the
@@ -987,7 +1010,7 @@ class DocumentWriter:
 
     def _drawing(self, rel_id: str, cx: int, cy: int, n: int, name: str, *,
                  rot: int | None = None, src_rect: dict[str, str] | None = None,
-                 alt: str = "") -> _Element:
+                 alt: str = "", svg_rel: str | None = None) -> _Element:
         drawing = el("w:drawing")
         inline = sub(drawing, "wp:inline", **{
             "distT": "0", "distB": "0", "distL": "0", "distR": "0",
@@ -1003,7 +1026,13 @@ class DocumentWriter:
         sub(nv, "pic:cNvPr", id="0", name=name, descr=alt)
         sub(nv, "pic:cNvPicPr")
         blipfill = sub(pic, "pic:blipFill")
-        sub(blipfill, "a:blip", **{"r:embed": rel_id})
+        blip = sub(blipfill, "a:blip", **{"r:embed": rel_id})
+        if svg_rel:
+            # OOXML SVG extension: Word 2016+/LibreOffice render the vector;
+            # older readers fall back to the PNG on a:blip.
+            ext_lst = sub(blip, "a:extLst")
+            ext = sub(ext_lst, "a:ext", uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}")
+            sub(ext, "asvg:svgBlip", **{"r:embed": svg_rel})
         if src_rect is not None:
             sub(blipfill, "a:srcRect", **src_rect)
         stretch = sub(blipfill, "a:stretch")
