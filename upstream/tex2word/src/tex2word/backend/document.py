@@ -1167,6 +1167,17 @@ class DocumentWriter:
                 for run in bibliography_field_runs([]):
                     p.append(run)
             if block.style == "numeric":
+                # Match \bibitem's hanging indent (label width + 2 chars):
+                # [1]..[38] all fit inside 480 twips.
+                ppr = p.find(_qn("w:pPr"))
+                if ppr is None:
+                    ppr = el("w:pPr")
+                    p.insert(0, ppr)
+                ind = ppr.find(_qn("w:ind"))
+                if ind is None:
+                    ind = sub(ppr, "w:ind")
+                ind.set(_qn("w:left"), "480")
+                ind.set(_qn("w:hanging"), "480")
                 p.append(self._run(f"[{i}]\t"))
             p.append(self._run(format_reference(item)))
             p.append(fields.bookmark_end_for(start))

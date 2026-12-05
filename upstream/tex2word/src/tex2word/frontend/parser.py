@@ -4214,7 +4214,9 @@ def _resolve_bibliography(
             placeholder = next((b for b in doc.blocks if isinstance(b, ir.Bibliography)), None)
             if placeholder is not None:
                 placeholder.entries = list(ordered)
-                placeholder.style = style
+                # Manual \bibitem lists are numbered by default; only an
+                # explicit author-year style keeps author-year labels.
+                placeholder.style = "author-year" if style == "author-year" else "numeric"
 
 
 def _load_bbl(base_dir: str) -> dict[str, ir.CSLItem]:
