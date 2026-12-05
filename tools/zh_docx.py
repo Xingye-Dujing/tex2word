@@ -137,6 +137,37 @@ def _style_of(p) -> str | None:
     return st.get(_w("val")) if st is not None else None
 
 
+def style_caption_labels(root) -> int:
+    """题注标签加粗并用 1em 间隔（对应 labelfont=bf, labelsep=quad）。"""
+    import re
+    hits = 0
+    for p in root.iter(_w("p")):
+        if _style_of(p) != "Caption":
+            continue
+        text = "".join(t.text or "" for t in p.iter(_w("t")))
+        m = re.match(r"^\s*(图|表)\s*\d+", text)
+        if not m:
+            continue
+        label_len = len(m.group(0))
+        acc = 0
+        widened = False
+        for r in p.iter(_w("r")):
+            t = r.find(_w("t"))
+            s = (t.text or "") if t is not None else ""
+            if not s:
+                continue
+            if acc < label_len:
+                rpr = _get_or_make(r, "rPr")
+                if rpr.find(_w("b")) is None:
+                    rpr.append(etree.Element(_w("b")))
+                hits += 1
+            elif not widened and s.strip() == "":
+                t.text = "\u3000"
+                widened = True
+            acc += len(s)
+    return hits
+
+
 def localize_labels(root) -> int:
     hits = 0
     for t in root.iter(_w("t")):
@@ -448,6 +479,7 @@ def main() -> int:
             stats["labels"] = localize_labels(root)
         if args.caption_space:
             stats["captions"] = caption_separators(root)
+            style_caption_labels(root)
         if args.strip_heading_numbers:
             stats["heads"] = strip_heading_numbers(root)
         if args.center_title:
