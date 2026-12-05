@@ -294,6 +294,9 @@ class Table(Node):
     caption_numbered: bool = True  # False for \caption* (unnumbered caption)
     #: \caption came before the tabular -> the caption goes above the table
     caption_above: bool = False
+    #: Body font size of the table (half-points), from a preceding \\footnotesize
+    #: /\\small declaration; None keeps the document default.
+    font_half_pt: int | None = None
     #: a panel's own caption line ("(a) ...") in a table of subtables
     subcaption: list[Inline] | None = None
     subcaption_above: bool = False

@@ -101,6 +101,37 @@ def three_line_tables(root) -> int:
     return count
 
 
+def keep_caption_with_table(root) -> int:
+    """表题与表体不分页：给表格前紧邻的 Caption 段落加 keepNext。"""
+    hits = 0
+    for tbl in root.iter(_w("tbl")):
+        prev = tbl.getprevious()
+        if prev is None or prev.tag != _w("p"):
+            continue
+        if _style_of(prev) != "Caption":
+            continue
+        pPr = _get_or_make(prev, "pPr")
+        if pPr.find(_w("keepNext")) is None:
+            pPr.insert(0, etree.Element(_w("keepNext")))
+            hits += 1
+    return hits
+
+
+def tighten_table_rows(root) -> int:
+    """表格单元格用单倍行距：正文的 1.25 倍会把小字号表格撑得过高。"""
+    hits = 0
+    for tbl in root.iter(_w("tbl")):
+        for p in tbl.iter(_w("p")):
+            pPr = _get_or_make(p, "pPr")
+            sp = _get_or_make(pPr, "spacing")
+            sp.set(_w("line"), "240")
+            sp.set(_w("lineRule"), "auto")
+            sp.set(_w("before"), "0")
+            sp.set(_w("after"), "0")
+            hits += 1
+    return hits
+
+
 def _style_of(p) -> str | None:
     st = p.find(f"{_w('pPr')}/{_w('pStyle')}")
     return st.get(_w("val")) if st is not None else None
@@ -151,11 +182,24 @@ def strip_heading_numbers(root) -> int:
     return hits
 
 
+def _in_table(p) -> bool:
+    parent = p.getparent()
+    while parent is not None:
+        if parent.tag == _w("tbl"):
+            return True
+        parent = parent.getparent()
+    return False
+
+
 def indent_body(root, chars: int) -> int:
     if chars <= 0:
         return 0
     hits = 0
     for p in root.iter(_w("p")):
+        # Table cells already have narrow columns; a 2-char first-line indent
+        # there eats the whole cell and forces every label to wrap.
+        if _in_table(p):
+            continue
         style = _style_of(p)
         if style not in (None, "Normal", "BodyText"):
             continue
@@ -344,6 +388,13 @@ def fix_table_widths(root) -> int:
         tblW.set(_w("type"), "dxa")
         layout = _get_or_make(tblPr, "tblLayout")
         layout.set(_w("type"), "fixed")
+        # Slightly tighter side padding (4.5pt vs Word's 5.4pt) so a one-line
+        # header such as "积极情感占比(%)" does not wrap in a 7-column table.
+        mar = _get_or_make(tblPr, "tblCellMar")
+        for side, val in (("left", 90), ("right", 90), ("top", 0), ("bottom", 0)):
+            el = _get_or_make(mar, side)
+            el.set(_w("w"), str(val))
+            el.set(_w("type"), "dxa")
         changed += 1
     return changed
 
@@ -407,6 +458,8 @@ def main() -> int:
             stats["tables"] = three_line_tables(root)
         if args.fit_tables:
             stats["widths"] = fix_table_widths(root)
+            tighten_table_rows(root)
+            keep_caption_with_table(root)
         if args.page_numbers and "word/footer1.xml" not in data:
             rels = etree.fromstring(data["word/_rels/document.xml.rels"])
             ct = etree.fromstring(data["[Content_Types].xml"])

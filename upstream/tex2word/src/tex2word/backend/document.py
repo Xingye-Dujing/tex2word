@@ -597,7 +597,8 @@ class DocumentWriter:
                 span_w = sum(
                     widths[c] or 0 for c in range(col, col + cell.colspan) if c < len(widths)
                 )
-                self._table_cell(tr, cell, width=span_w or None)
+                self._table_cell(tr, cell, width=span_w or None,
+                                 font_hp=block.font_half_pt)
                 if cell.rowspan > 1:
                     vmerge_pending[col] = (cell.rowspan - 1, cell.colspan)
                 col += cell.colspan
@@ -618,7 +619,8 @@ class DocumentWriter:
         tw: list[int | None] = [int(w / 635) if w else None for w in raw]
         text_tw = max(int(self.text_width_emu / 635), 1000)
         cell_pad = 216  # two cell margins
-        natural = self._natural_col_widths(block, ncols, cell_pad)
+        font_hp = block.font_half_pt or 21
+        natural = self._natural_col_widths(block, ncols, cell_pad, font_hp)
 
         if block.full_width:
             # tabularx/tabulary span the text column: X/L/C/R columns share
@@ -639,17 +641,59 @@ class DocumentWriter:
                     tw[i] = natural[i]
 
         widths = [w or cell_pad for w in tw]
+        # Header cells must not wrap: keep at least their one-line width and
+        # take the space from columns that have slack over that minimum.
+        mins = self._natural_col_widths(block, ncols, cell_pad, font_hp,
+                                        header_only=True)
+        short = self._natural_col_widths(block, ncols, cell_pad, font_hp,
+                                         max_units=12)
+        mins = [max(a, b) for a, b in zip(mins, short)]
+        for i in range(ncols):
+            if widths[i] >= mins[i]:
+                continue
+            need = mins[i] - widths[i]
+            donors = [j for j in range(ncols) if j != i and widths[j] > mins[j]]
+            room = sum(widths[j] - mins[j] for j in donors)
+            take = min(need, room)
+            if take <= 0:
+                continue
+            for j in donors:
+                widths[j] -= int((widths[j] - mins[j]) * take / room)
+            widths[i] += take
+
         total = sum(widths)
         if total > text_tw:
-            # shrink proportionally but never below a usable floor
-            scale = text_tw / total
-            widths = [max(int(w * scale), 400) for w in widths]
+            # Take the excess from wide columns only, never below a column's
+            # one-line header width when that is possible.
+            excess = total - text_tw
+            donors = [i for i, w in enumerate(widths) if w > mins[i]]
+            room = sum(widths[i] - mins[i] for i in donors)
+            take = min(excess, room)
+            if take > 0:
+                for i in donors:
+                    widths[i] -= int((widths[i] - mins[i]) * take / room)
+                excess -= take
+            for floor in (1400, 900, 500):
+                if excess <= 0:
+                    break
+                donors = [i for i, w in enumerate(widths) if w > floor]
+                room = sum(widths[i] - floor for i in donors)
+                if not donors or room <= 0:
+                    continue
+                take = min(excess, room)
+                for i in donors:
+                    widths[i] -= int((widths[i] - floor) * take / room)
+                excess -= take
         return widths
 
-    def _natural_col_widths(self, block: ir.Table, ncols: int, cell_pad: int) -> list[int]:
+    def _natural_col_widths(self, block: ir.Table, ncols: int, cell_pad: int,
+                            font_hp: int = 21, header_only: bool = False,
+                            max_units: int | None = None) -> list[int]:
         """LaTeX natural width of each unwrapped (l/c/r) column, in twips."""
         longest = [1] * ncols
         for row in block.rows:
+            if header_only and not row.is_header:
+                continue
             col = 0
             for cell in row.cells:
                 if col >= ncols:
@@ -660,14 +704,18 @@ class DocumentWriter:
                 for line in text.split("\n"):
                     units = sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1
                                 for ch in line)
+                    if max_units is not None and units > max_units:
+                        continue
                     longest[col] = max(longest[col], units)
                 col += cell.colspan
-        # ~10pt per half-width character at body size, plus a little slack
-        width_tw = int(round(10.5 * 10))
-        return [min(max(units * width_tw + cell_pad, cell_pad + 200), 12000)
+        # Half-width character width in twips (1pt = 20 twips); CJK glyphs
+        # advance by their point size = half-points * 5 per half-unit.
+        width_tw = int(round(font_hp * 5))
+        return [min(max(units * width_tw + cell_pad + 120, cell_pad + 200), 12000)
                 for units in longest]
 
-    def _table_cell(self, tr: _Element, cell: ir.TableCell, width: int | None = None) -> None:
+    def _table_cell(self, tr: _Element, cell: ir.TableCell, width: int | None = None,
+                    font_hp: int | None = None) -> None:
         tc = sub(tr, "w:tc")
         tcpr = sub(tc, "w:tcPr")
         # CT_TcPr child order: tcW, gridSpan, vMerge, ..., shd
@@ -689,6 +737,8 @@ class DocumentWriter:
                 p = self._styled_paragraph("Normal")
                 self._set_align(p, cell.align)
                 self._inlines(cb.inlines, p)
+                if font_hp:
+                    _set_run_size(p, font_hp)
                 tc.append(p)
                 last_is_para = True
             else:  # nested tables and other block content

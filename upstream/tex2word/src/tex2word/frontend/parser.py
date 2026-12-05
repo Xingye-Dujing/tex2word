@@ -92,7 +92,7 @@ _FONT_RESET = {"textnormal", "textrm", "textsf", "textmd", "textup", "text"}
 
 # Font-size declarations (10pt base) -> w:sz half-points.
 _FONT_SIZE_HP = {
-    "tiny": 10, "scriptsize": 14, "footnotesize": 16, "small": 18,
+    "tiny": 10, "scriptsize": 14, "footnotesize": 15, "small": 18,
     "normalsize": 20, "large": 24, "Large": 29, "LARGE": 34,
     "huge": 41, "Huge": 50,
 }
@@ -1238,6 +1238,11 @@ class _Builder(FrontMatterMixin):
         # so the declaration wraps the run of inlines that followed it, like the
         # braced form does via _scoped_inlines.
         scope_marks: list[tuple[int, str, object]] = []
+        # A block-level size declaration (\footnotesize, \small, ...) before a
+        # tabular/table float sets the body size of that table so its natural
+        # column widths and Word run sizes match the PDF (tables are usually
+        # typeset smaller than body text).
+        block_font_hp: int | None = None
 
         def flush() -> None:
             for idx, kind, val in reversed(scope_marks):
@@ -1255,7 +1260,15 @@ class _Builder(FrontMatterMixin):
                     out.append(ir.Paragraph(cleaned))
             inline_buf.clear()
 
-        for node in nodes:
+        for node_idx, node in enumerate(nodes):
+            if isinstance(node, LatexMacroNode) and node.macroname in _FONT_SIZE_HP:
+                if any(
+                    isinstance(later, LatexEnvironmentNode)
+                    and later.environmentname in (_TABULAR_ENVS | _TABLE_WRAP_ENVS)
+                    for later in nodes[node_idx + 1:]
+                ):
+                    block_font_hp = _FONT_SIZE_HP[node.macroname]
+                    continue
             if isinstance(node, LatexCharsNode):
                 self._chars_into_blocks(node.chars, inline_buf, out, flush)
                 continue
@@ -1267,7 +1280,12 @@ class _Builder(FrontMatterMixin):
                 continue
             if isinstance(node, LatexEnvironmentNode):
                 flush()
+                before = len(out)
                 self._environment(node, out)
+                if block_font_hp is not None:
+                    for blk in out[before:]:
+                        if isinstance(blk, ir.Table):
+                            blk.font_half_pt = block_font_hp
                 continue
             # a bare {...} group wrapping a block environment (e.g. the common
             # {\footnotesize \begin{verbatim}...\end{verbatim}}) -> descend as blocks
