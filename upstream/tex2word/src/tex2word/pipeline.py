@@ -220,6 +220,22 @@ def _load_reference(reference_doc: str | None, report: ConversionReport):
         return None
 
 
+def _read_source_text(path: str) -> str:
+    """Read a .tex file: UTF-8 (with or without BOM), UTF-16 with BOM, else GB18030.
+
+    Windows Chinese papers are often saved as GBK/GB18030; strict UTF-8 used to
+    crash convert_file with UnicodeDecodeError.
+    """
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16")
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("gb18030")
+
+
 def convert_file(
     input_path: str,
     output_path: str | None = None,
@@ -236,8 +252,7 @@ def convert_file(
     language: str | None = None,
 ) -> tuple[str, ConversionResult]:
     """Convert a ``.tex`` file to ``.docx`` on disk. Returns the output path."""
-    with open(input_path, encoding="utf-8") as fh:
-        source = fh.read()
+    source = _read_source_text(input_path)
     base_dir = os.path.dirname(os.path.abspath(input_path))
     result = convert_source(
         source, base_dir, embed_manifest=embed_manifest,

@@ -203,6 +203,9 @@ def _cmd_convert(args: argparse.Namespace) -> int:
     except FileNotFoundError:
         print(f"error: input file not found: {args.input}", file=sys.stderr)
         return 2
+    except UnicodeDecodeError as exc:
+        print(f"error: cannot decode {args.input}: {exc}", file=sys.stderr)
+        return 2
 
     if args.report:
         content = (
