@@ -11,7 +11,7 @@
 | 分支 | `master` |
 | 远程 | **无**（`git remote -v` 为空，纯本地仓库） |
 | 身份 | `user.name=tex2word-local`，`user.email=local@example.com`（**仅本仓库 local**，未改全局；提交无签名 `verified=false`） |
-| 大小写 | `core.ignorecase=true`，`core.filemode=false`（Windows），`core.symlinks=false`，行尾 `core.autocrlf=true`（有效值 true；**非本仓库 local 设置**；`.cmd` 已是 ASCII + CRLF） |
+| 大小写 | `core.ignorecase=true`，`core.filemode=false`（Windows），`core.symlinks=false`，行尾 `core.autocrlf=true`（有效值 true；**非本仓库 local 设置**；`.cmd` 为 ASCII + LF） |
 | 忽略 | 见 `.gitignore` |
 | 许可 | 仓库本身无 LICENSE；子目录 `upstream/tex2word/` 为 MIT（保留其 LICENSE） |
 
@@ -33,8 +33,11 @@ E:\tex2word\                         (repo root, master)
 ├─ build_zh.cmd                      中文一键版
 ├─ tex2word.cmd                      原版 CLI 封装
 ├─ tools\zh_docx.py                  中文后处理
+├─ tests\test_zh_docx.py             zh_docx 回归测试
 ├─ samples\caption-test.tex / refs.bib / zhongwen.tex
 ├─ upstream\tex2word\                tex2word 源码（subtree；MIT）
+│  ├─ tests\test_ctex_paper_fixes.py        本地回归测试
+│  ├─ tests\test_local_fork_regressions.py  本地回归测试
 │  └─ ...（完整上游 + 我们的补丁）
 │
 # 以下目录存在于工作区但**不被 git 跟踪**（见 .gitignore）
@@ -61,12 +64,20 @@ output/
 
 ## 跟踪文件数
 
-- `git ls-files` → **267**。
+- `git ls-files` → **271**。
 
 ## 当前提交历史（最近，从新到旧）
 
 | 提交 | 说明 |
 | --- | --- |
+| `eb8448d` | `fix(zh_docx): harden Chinese post-processing and wrapper scripts` |
+| `0bf1346` | `fix(pipeline): read GBK/UTF-16 .tex inputs and add fork regression tests` |
+| `9b8d867` | `fix(core): ctex TikZ setup, font macros, and paragraph preprocessing` |
+| `dfa70b8` | `fix(bib): number manual \bibitem lists and use a 2-char hanging indent` |
+| `92b47f8` | `fix(tables): bold caption label and add 1em caption gap` |
+| `899c86c` | `fix(tables): match PDF table typography (size, widths, row height)` |
+| `de8417f` | `GIT.md: clarify autocrlf is global not local` |
+| `7ce3526` | `Add GIT.md documenting current repo state` |
 | `51e650e` | `Add 'upstream/tex2word/' from commit '6b31ad7...'`（**subtree 合并提交**） |
 | `49bf29b` | `reset flat upstream snapshot before subtree add` |
 | `bcd211a` | `Convert upstream/tex2word submodule into a single flat repo` |
@@ -90,7 +101,7 @@ output/
 ```bash
 git -C E:\tex2word status
 git -C E:\tex2word log --oneline -n 15
-git -C E:\tex2word ls-files | Measure-Object          # 267
+git -C E:\tex2word ls-files | Measure-Object          # 271
 
 # 拉 fork 更新进 subtree（仍是一个仓库）：
 git -C E:\tex2word subtree pull --prefix=upstream/tex2word \
@@ -106,4 +117,4 @@ git -C E:\tex2word subtree pull --prefix=upstream/tex2word \
 - Python 3.12.14（uv 管理）+ `tex2word[pdf,mathml,csl]` + lxml/pylatexenc/pypdfium2/pillow/latex2mathml/citeproc-py + pytest；
 - `tex2word` 以 **editable** 从 `E:\tex2word\upstream\tex2word\src` 装入 `E:\tex2word\.venv`；
 - TeX：`D:\MiKTeX\miktex\bin\x64`；`pdftocairo`、Ghostscript `D:\gs10.06.0`；
-- **无任何内容写入 C 盘**；临时/缓存在 `E:\tex2word\.tmp`、`.cache`。
+- Python/uv/临时文件不写 C 盘：临时/缓存在 `E:\tex2word\.tmp`、`.cache`；唯一例外是 MiKTeX 自己的用户缓存/配置（默认在 `C:\Users\<用户>\AppData\Local\MiKTeX`）。

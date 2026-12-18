@@ -1,9 +1,11 @@
-# tex2word 本地环境（全部在 E 盘，C 盘零写入）
+# tex2word 本地环境（工作目录/venv/缓存/临时文件都在 E 盘）
 
 ## 我们用自己改过的版本（本地 fork）
 
 源码克隆并改造于 `E:\tex2word\upstream\tex2word`，以 editable 方式安装进
-`E:\tex2word\.venv`（`uv pip install -e ...`）。改动已提交（commit `c41c7ad`）：
+`E:\tex2word\.venv`（`uv pip install -e ...`）。主要补丁如下（fork 提交从
+`c41c7ad` 起，后续还有 `899c86c`、`92b47f8`、`dfa70b8`，以及 `9b8d867`、
+`0bf1346`、`eb8448d`）：
 
 | 补丁 | 解决的问题 |
 | --- | --- |
@@ -13,8 +15,23 @@
 | 页面几何 | `a4paper` + `geometry` 包 → `w:pgSz`/`w:pgMar`（原本一律 US Letter 1in）；参考文档仍优先 |
 | ctex + TikZ | standalone 过滤器原只保 `fontspec/xeCJK`，`\setCJKmainfont` 会变成未定义命令；加入 `ctex` |
 | 图片物理尺寸 | TikZ 渲染 **600dpi**、PDF/EPS 图 **600dpi** 后按 96dpi 自然尺寸放入，不放大、可下采样，更清晰 |
+| 矢量图（仅 TikZ） | `--vector-figures` 给 TikZ 图嵌入 SVG 矢量 + 600dpi PNG 后备；`\includegraphics{*.pdf}` 不转 SVG，仍按 600dpi 栅格化成 PNG |
 
-测试：`991 passed, 12 skipped`。已知：`tests/test_synth_probes.py::test_probes_match_baseline`
+后续 fork 提交补充：表格字号/列宽/行距与题注加粗间隔（`899c86c`、`92b47f8`）、
+手写 `thebibliography` 的编号与悬挂缩进（`dfa70b8`）；本轮修复（`9b8d867`、
+`0bf1346`、`eb8448d`）包括 ctex
+字体命令不泄漏、ctex 类的 TikZ 独立编译、`\par`/`\hangindent` 预处理（不碰
+verbatim / `\verb`）、`zh_docx.py` 的 `w:pPr` 顺序规范化、智能标题去编号、
+参考文献悬挂缩进（保留已有数字文献缩进）、单 run 题注只加粗标签、标签汉化限制在
+标题/题注/整段标签并覆盖页眉页脚、表格超宽取整与超高行不加 `cantSplit`、`build_zh.cmd`
+用 `.tmp` 唯一临时文件、`convert_file` 支持 GBK/GB18030/UTF-8 BOM/UTF-16 输入，
+以及修复 `\renewcommand{\figurename|\tablename|\refname}` 因宏展开丢失而不生效。
+
+测试：上游套件全量最近一次 `991 passed, 12 skipped`（在新增本地回归用例之前）；
+新增 `upstream/tex2word/tests/test_ctex_paper_fixes.py`、
+`upstream/tex2word/tests/test_local_fork_regressions.py` 与 `tests/test_zh_docx.py`
+后，相关子集已通过，尚未重跑全量。已知：
+`upstream/tex2word/tests/test_synth_probes.py::test_probes_match_baseline`
 在 Windows 上因 `multiprocessing.get_context('fork')` 失败，与本补丁无关。
 
 此外 `E:\tex2word\tools\zh_docx.py` 做中文排版后处理（题注汉化、去掉重复标题编号、
@@ -28,10 +45,12 @@
 | 虚拟环境 | `E:\tex2word\.venv` |
 | 包 | `tex2word[pdf,mathml,csl]` + lxml / pylatexenc / pypdfium2 / pillow / latex2mathml / citeproc-py |
 | TeX | 复用本机 `D:\MiKTeX\miktex\bin\x64\`（TikZ 出图靠它） |
-| 缓存 / 临时 | `E:\tex2word\.cache`、`E:\tex2word\.tmp` |
+| 缓存 / 临时 | `E:\tex2word\.cache`、`E:\tex2word\.tmp`（两个 `.cmd` 会自动创建 `.tmp`，避免回落到 C 盘系统临时目录） |
 
 系统里的 Python 3.9（C 盘）和 3.11（`D:\Python311`）都低于要求的 3.12，
-所以用 uv 已有的 3.12.14 建了独立 venv。所有缓存、临时文件、输出都落在 E 盘。
+所以用 uv 已有的 3.12.14 建了独立 venv。Python/uv/临时文件都在 E 盘；
+唯一例外是 MiKTeX 自己的用户缓存/配置（如 `C:\Users\l\AppData\Local\MiKTeX`），
+由 TeX 发行版管理，不在本包装脚本控制范围内。
 
 ## 日常用法
 
@@ -63,7 +82,7 @@ E:\tex2word\.venv\Scripts\python.exe tools\zh_docx.py in.docx -o out.docx --cn
 | --- | --- |
 | 默认 | `Figure/Table/Contents/References` → `图/表/目录/参考文献` |
 | `--caption-space` | 题注 `图 1: 说明` → `图 1 说明` |
-| `--strip-heading-numbers` | 去掉 Word 自动标题编号（`secnumdepth=-1` 或标题自带“一、”时必须开，否则 `1 一、`） |
+| `--strip-heading-numbers` | 去掉 Word 自动标题编号（显式开关：无条件去掉）；`--cn` 下只对标题文字本身自带“一、”“1.2”等编号的标题去重，正常带自动编号的 `\section` 不受影响 |
 | `--indent-chars N` | 正文首行缩进 N 字符（`firstLineChars`，默认 2） |
 | `--three-line` | booktabs 表格 → 三线表 |
 | `--fit-tables` | 表格按版心宽度 + 各列文字量分配列宽 |

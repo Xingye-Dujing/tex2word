@@ -1,7 +1,9 @@
 # tex2word 用户指南（本地改进版）
 
 把 LaTeX 论文/报告转成**可编辑 Word（.docx）**，尽量对齐 xelatex 编译出的 PDF 版式。
-本地改进版源码在 `upstream\tex2word`（已提交），安装在 `.venv`，**不碰系统 Python，不向 C 盘写任何东西**。
+本地改进版源码在 `upstream\tex2word`（已提交），安装在 `.venv`，**不碰系统 Python**；
+Python/uv/临时文件都在 E 盘（MiKTeX 自己的用户缓存/配置可能位于
+`C:\Users\<用户>\AppData\Local\MiKTeX`，由 TeX 发行版管理）。
 
 ---
 
@@ -39,7 +41,7 @@ E:\tex2word\tex2word.cmd convert 你的论文.tex -o 输出.docx
 | **我们改过的版本** | `E:\tex2word\upstream\tex2word`，不是 PyPI 原版；升级上游后需重新应用补丁（见 `README.md`） |
 | TeX（仅 TikZ/矢量图需要） | 复用本机 `D:\MiKTeX\miktex\bin\x64`（`xelatex` 等）；**没有 TeX 也能转换**，只是 TikZ 图退化为占位 |
 | `pdftocairo`（矢量 SVG 需要） | MiKTeX 自带（`pdftocairo.exe`）；没有则 `--vector-figures` 自动只留 PNG |
-| **C 盘零写入** | 所有缓存/临时在 `E:\tex2word\.cache`、`.tmp`；产物请输出到 E/D/F 盘 |
+| **C 盘零写入（Python 侧）** | 所有 Python 缓存/临时在 `E:\tex2word\.cache`、`.tmp`（`.cmd` 自动创建 `.tmp`）；产物请输出到 E/D/F 盘。MiKTeX 自身用户缓存在 C 盘用户目录，不受本工具控制 |
 
 ---
 
@@ -70,17 +72,21 @@ E:\tex2word\.venv\Scripts\python.exe E:\tex2word\tools\zh_docx.py in.docx -o out
 - 页面：`a4paper` + `geometry` → `w:pgSz/w:pgMar`（原一律 US Letter 1in）；
 - 标题：`titlesec \titleformat` 字号 → `w:sz`；`\titlespacing` → `w:spacing`；
 - 正文：五号 10.5pt、1.25 行距、首行缩进 2 字符、仿宋 `FangSong`；
-- 表格：**真实列宽**（`p{}` 原样、tabularx **X/L/C/R 分摊**、l/c/r 自然宽、`fixed` 布局、版心宽）；**booktabs → 三线表**；
+- 表格：**真实列宽**（`p{}` 原样、tabularx **X/L/C/R 分摊**、l/c/r 自然宽、`fixed` 布局、版心宽）；
+  **booktabs → 三线表**；表格字号/列宽/单倍行距与题注标签加粗、1em 间隔（`899c86c`、`92b47f8`）；
 - 题注：`\captionsetup[figure|table]{name=..,labelsep=quad}`；`\renewcommand{\figurename|\tablename|\refname}`；中文 `图 N 说明`；
 - 参考文献：**`thebibliography` 手写列表不再丢失**；`\renewcommand{\refname}{参考文献}`；
-- **ctex 文档的 TikZ 编译**不再失败。
+  数字编号条目 `[1]..[n]` + 悬挂缩进（`dfa70b8`）；`zh_docx` 的中文 `参考文献` 段（无既有左/悬挂缩进时）套 2 字符悬挂缩进；
+- **ctex 文档的 TikZ 编译**不再失败；类提供（未显式 `\usepackage{ctex}`）字体设置也会自动补
+  `ctex[fontset=none]`；`\CJKfamily`/`\zihao` 等字体命令不再作为文字漏进正文。
 
 **图片**
 - 栅格兜底 **600dpi** + 物理尺寸（不放大、可下采样）；
-- **矢量嵌入 `--vector-figures`**：TikZ/PDF 图编译出的裁剪 PDF → `pdftocairo -svg` → **SVG**，OOXML `asvg:svgBlip`，**保留 PNG 后备**；
+- **矢量嵌入 `--vector-figures`（仅 TikZ）**：TikZ 图编译出的裁剪 PDF → `pdftocairo -svg` → **SVG**，OOXML `asvg:svgBlip`，**保留 PNG 后备**；
+  `\includegraphics{*.pdf}` 的 PDF 图不走 SVG，仍按 600dpi 栅格化为 PNG 嵌入；
 
 **中文后处理 `tools\zh_docx.py`（`--cn`）**
-题注汉化、去重复标题编号、首行缩进、页脚页码、五号/1.25、题目居中、三线表、列宽；输出再做 `validate_docx` 校验。
+题注汉化、去重复标题编号（只对标题自带“一、/1.2”等编号的标题去重，保留正常自动编号）、首行缩进、页脚页码、五号/1.25、题目居中、三线表、列宽；输出再做 `validate_docx` 校验。
 
 详细清单见 `README.md`；源码改动 `git -C upstream\tex2word log`。
 
@@ -123,7 +129,7 @@ E:\tex2word\
 ## 7. 已知限制（诚实）
 
 - **不是像素级 1:1**。我无法看图，只做结构核对。残留：**页数略增**（细微段前/表高/图高）、`\renewcommand{\arraystretch}` 表格行距**未**传、`caption skip/labelfont` 未传、`\setcounter{secnumdepth}` 靠 `zh_docx.py` 处理、标题字号层级与 `titlesec` 不完全一致、Word vs LibreOffice 渲染/字体回退细微差异。
-- **图**：矢量模式下**SVG 字形转路径**，图内文字**不可搜索/编辑**；保留 **PNG 600dpi 后备**（旧 Word 回退，不会空白）；**不回到可编辑 TikZ 源**；用户自带位图按原样嵌入、无法凭空加清晰度。本机 `pdftocairo` 无 `-emf`、Ghostscript 无 `emfwrite`，故选标准 SVG 而非 EMF。
+- **图**：矢量模式下**SVG 字形转路径**，图内文字**不可搜索/编辑**；保留 **PNG 600dpi 后备**（旧 Word 回退，不会空白）；**不回到可编辑 TikZ 源**；用户自带位图按原样嵌入、无法凭空加清晰度。**SVG 仅用于 TikZ 图**，`\includegraphics{*.pdf}` 仍只生成 600dpi PNG。本机 `pdftocairo` 无 `-emf`、Ghostscript 无 `emfwrite`，故选标准 SVG 而非 EMF。
 - **引用默认静态文本**；可编辑 Zotero 需 `--citations zotero`。
 - **字体**：`FangSong`/`SimSun` 需在打开机器上已安装；`F9` 前编号为占位。
 - **安全**：转换**不沙箱**，LaTeX 可读本地文件/加载本地 `.sty`/`.cls`；**不要**对不可信文档直接转换。
@@ -147,5 +153,5 @@ E:\tex2word\
 
 ## 9. 我们做过的验证
 
-- 上游测试 `991 passed, 12 skipped`；已知 `test_synth_probes::test_probes_match_baseline` 在 Windows `multiprocessing.fork` 失败（与改动无关）。
-- 你两份测试文件：**0 error / 0 warning**，`validate_docx` 通过；文字相似度约 **0.96 / 0.87**（扣除图内矢量文字后）；schema-valid；**矢量 SVG + PNG**；**C 盘零写入**。
+- 上游测试全量最近一次 `991 passed, 12 skipped`（新增本地回归用例前）；`test_synth_probes::test_probes_match_baseline` 在 Windows `multiprocessing.fork` 失败（与改动无关）。新增用例：`upstream/tex2word/tests/test_ctex_paper_fixes.py`、`upstream/tex2word/tests/test_local_fork_regressions.py`、`tests/test_zh_docx.py`。`convert_file` 现支持 UTF-8（含 BOM）、UTF-16（带 BOM）与 GBK/GB18030 的 `.tex` 输入。
+- 你两份测试文件：**0 error / 0 warning**，`validate_docx` 通过；文字相似度约 **0.96 / 0.87**（扣除图内矢量文字后）；schema-valid；**TikZ 图 SVG + PNG**；Python/临时文件零 C 盘写入。
