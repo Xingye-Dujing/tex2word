@@ -426,7 +426,7 @@ def _rewrite_exam_class(source: str, base_dir: str) -> str:
 # TikZ drawing primitives — if any of these appear, the picture is a real
 # diagram (leave it for the image/compile path, not text recovery).
 _TIKZ_DRAW_RE = re.compile(
-    r"\\(draw|fill|filldraw|path|clip|shade|shadedraw|pgf|coordinate|foreach|pic)\b"
+    r"\\(draw|fill|filldraw|path|clip|shade|shadedraw|pgf|addplot3?|coordinate|foreach|pic)\b"
 )
 # a \tikzstyle{name} = [ ... ] declaration (produces no content)
 _TIKZSTYLE_RE = re.compile(r"\\tikzstyle\s*\{[^}]*\}\s*=\s*\[[^\]]*\]", re.DOTALL)
@@ -576,6 +576,41 @@ def _control_chars(source: str) -> str:
     return _CONTROL_RE.sub("", source.replace("\x0c", "\n\n"))
 
 
+_TEX_ASSIGN_RE = re.compile(r"\\(?:hangindent|hangafter)\s*=\s*[^\s\\{}]+")
+# Block bodies / inline arguments whose text is verbatim: our TeX-level
+# rewrites must not touch them (a code sample that literally shows ``\par`` /
+# ``\hangindent=2em`` stays byte-for-byte intact). Covers the raw forms before
+# normalize_listing_envs turns lstlisting/minted/... into verbatim.
+_PROTECTED_HEAD_RE = re.compile(
+    r"\\begin\s*\{(?P<env>" + "|".join(re.escape(e) for e in _VERBATIM_ENVS) + r")\}"
+    r"|\\(?P<inline>verb\*?|lstinline|url|path|nolinkurl)(?![A-Za-z])"
+)
+# A bare \par at end of line is a TeX paragraph break.
+_BARE_PAR_EOL_RE = re.compile(r"\\par[ \t]*(?=\r?\n)")
+
+
+def _rewrite_outside_verbatim(source: str, rewrite) -> str:
+    """Apply ``rewrite`` only to text outside verbatim-like blocks and commands."""
+    out: list[str] = []
+    pos = 0
+    n = len(source)
+    while True:
+        m = _PROTECTED_HEAD_RE.search(source, pos)
+        if m is None:
+            out.append(rewrite(source[pos:]))
+            break
+        out.append(rewrite(source[pos:m.start()]))
+        if m.group("env"):
+            end_tag = "\\end{" + m.group("env") + "}"
+            close = source.find(end_tag, m.end())
+            stop = n if close < 0 else close + len(end_tag)
+        else:
+            stop = max(_inline_verbatim_end(source, m.end(), m.group("inline")), m.end())
+        out.append(source[m.start():stop])
+        pos = stop
+    return "".join(out)
+
+
 def preprocess(source: str, base_dir: str = ".") -> str:
     # Flatten \input/\include FIRST so every later rewrite (listing normalisation,
     # \verb/\lstinline, math operators, …) sees the included content too.
@@ -602,6 +637,15 @@ def preprocess(source: str, base_dir: str = ".") -> str:
     source = _MINTINLINE_DELIM_RE.sub(lambda m: r"\verb" + m.group(1), source)
     source = _LSTINLINE_DELIM_RE.sub(lambda m: r"\verb" + m.group(1), source)
     source = _CMIDRULE_TRIM_RE.sub(r"\1", source)
+    # \hangindent=2em \hangafter=1 and a bare \par at end of line (a TeX
+    # paragraph break even without a blank line after it, as in thebibliography
+    # entries); verbatim bodies are left untouched.
+    source = _rewrite_outside_verbatim(
+        source,
+        lambda seg: _BARE_PAR_EOL_RE.sub(
+            "\n\n", _TEX_ASSIGN_RE.sub("", seg)
+        ),
+    )
     return normalize_listing_envs(source)
 
 

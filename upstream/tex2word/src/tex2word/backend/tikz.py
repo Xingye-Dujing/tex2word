@@ -64,6 +64,17 @@ _KEEP_PDF_FONT = re.compile(
 _UNICODE_PREAMBLE = re.compile(
     r"\\usepackage\b[^\n]*\{[^}]*\b(fontspec|xeCJK|ctex|unicode-math|polyglossia)\b"
 )
+# CJK font setup / class-provided macros that only exist once ctex or xeCJK is
+# loaded (a ctexart document gets them from its class, which the standalone
+# wrapper drops).
+_CJK_SETUP_RE = re.compile(
+    r"\\(?:setCJK\w*font|CJKfamily|zihao|heiti|songti|kaishu|fangsong)\b"
+)
+_CJK_SELF_DEF_RE = re.compile(
+    r"\\(?:newcommand|renewcommand|providecommand)\*?\s*\{?\s*"
+    r"\\(?:songti|heiti|kaishu|fangsong)\b"
+    r"|\\(?:def|let)\s*\\(?:songti|heiti|kaishu|fangsong)\b"
+)
 # Figure-local definitions outside the pictures that they may rely on.
 _LOCAL_DEF = re.compile(
     r"^\s*\\(definecolor|colorlet|tikzset|pgfplotsset|tikzstyle|usetikzlibrary)\b"
@@ -220,13 +231,27 @@ def _filtered_preamble(preamble: str, *, unicode_engine: bool) -> str:
 
 def build_standalone(picture: str, preamble: str = "", *, unicode_engine: bool = True) -> str:
     """Wrap a picture in a minimal ``standalone`` document for compilation."""
+    filtered = _filtered_preamble(preamble, unicode_engine=unicode_engine)
+    # The document class (ctexart, …) is dropped above, so a paper that relies
+    # on the class to load ctex/xeCJK has \setCJKmainfont, \heiti, \zihao, …
+    # without any \usepackage{ctex} line of its own. Load ctex up front so the
+    # font setup lines that follow (and node text using \heiti/\zihao) work.
+    if (
+        unicode_engine
+        and _CJK_SETUP_RE.search(preamble)
+        and not re.search(r"\\usepackage\b[^\n]*\{(?:ctex|xeCJK)\}", filtered)
+    ):
+        # A paper that defines \songti/\heiti itself was written for a ctex
+        # class with fontset=none; loading the default fontset would clash.
+        opt = "[fontset=none]" if _CJK_SELF_DEF_RE.search(preamble) else ""
+        filtered = f"\\usepackage{opt}{{ctex}}\n" + filtered
     return "\n".join(
         [
             r"\documentclass[border=2pt]{standalone}",
             r"\usepackage{tikz}",
             r"\usetikzlibrary{calc,positioning,arrows,arrows.meta,shapes,"
             r"shapes.geometric,decorations.pathmorphing,patterns,shadows,fit,backgrounds}",
-            _filtered_preamble(preamble, unicode_engine=unicode_engine),
+            filtered,
             r"\begin{document}",
             picture,
             r"\end{document}",

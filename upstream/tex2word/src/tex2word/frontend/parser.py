@@ -268,6 +268,11 @@ _IGNORE_MACROS = {
     "rm", "sf", "md", "up", "mdseries", "upshape",  # upright/reset declarations
     "FloatBarrier", "height", "width", "depth", "totalheight",
     "fontfamily", "fontsize", "nohyphens",
+    # ctex/CJK family switches: \CJKfamily{zhhei} / \CJKfamily{zhsong} are font
+    # selections, not content; \zihao{N} is handled by MacroSpec below (as a
+    # sizing declaration), \songti etc. are user macros that would otherwise
+    # leak their literal name when defined via \CJKfamily.
+    "CJKfamily", "zihao",
     # preamble / packaging macros -- silently dropped
     "documentclass", "usepackage", "RequirePackage", "pagestyle",
     "thispagestyle", "setlength", "setcounter", "hypersetup",
@@ -3398,6 +3403,7 @@ def _build_context(
             MacroSpec("raisebox", "{[[{"),
             MacroSpec("fontsize", "{{"),
             MacroSpec("fontfamily", "{"),
+            MacroSpec("zihao", "{"), MacroSpec("CJKfamily", "{"),
             MacroSpec("si", "[{"),
             MacroSpec("unit", "[{"),
             MacroSpec("num", "[{"),
@@ -3705,9 +3711,15 @@ def parse_document(
     engine instead of the built-in heuristic.
     """
     report = ConversionReport()
+    preprocessed = preprocess(source, base_dir)
     expanded = replace_inline_tikz(
-        expand_macros(preprocess(source, base_dir), base_dir, known=_known_commands())
+        expand_macros(preprocessed, base_dir, known=_known_commands())
     )
+    # _detect_caption_setup also looks for \renewcommand{\refname}{...} & co;
+    # macro expansion consumes those definitions from the preamble, so scan the
+    # preprocessed (not expanded) preamble for them.
+    _, raw_preamble = _split_document(preprocessed)
+    raw_preamble = raw_preamble or preprocessed
     expanded = resolve_counters(expanded)  # \newcounter values: \arabic{c}, \thec, ...
     # after expansion, so macro-generated \vskip/\faX are cleaned up too
     expanded = normalize_spacing_and_icons(expanded)
@@ -3775,7 +3787,7 @@ def parse_document(
     _detect_fonts(doc, preamble)  # fontspec/xeCJK \setmainfont / \setCJK*font
     _detect_heading_formats(doc, preamble)  # titlesec \titleformat font sizes
     _detect_titlespacing(doc, preamble)     # titlesec \titlespacing
-    _detect_caption_setup(doc, preamble)    # caption package \captionsetup
+    _detect_caption_setup(doc, raw_preamble)  # caption package \captionsetup
     _detect_page_geometry(doc, preamble)  # a4paper / geometry package
     doc.meta.columns = _detect_columns(expanded)  # twocolumn / \twocolumn / multicols
     _resolve_bibliography(doc, builder, base_dir, report, csl_path)
