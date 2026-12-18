@@ -18,9 +18,11 @@
 from __future__ import annotations
 
 import argparse
+import re
 import shutil
 import sys
 import zipfile
+from copy import deepcopy
 from pathlib import Path
 
 from lxml import etree
@@ -41,8 +43,6 @@ LABELS = {
     "Listing": "代码",
 }
 
-PARTS = ("word/document.xml", "word/header1.xml", "word/footer1.xml")
-
 FOOTER_XML = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:ftr xmlns:w="{W}"><w:p><w:pPr><w:jc w:val="center"/></w:pPr>
 <w:r><w:fldChar w:fldCharType="begin"/></w:r>
@@ -61,6 +61,39 @@ def _get_or_make(parent, tag: str):
     if el is None:
         el = etree.SubElement(parent, _w(tag))
     return el
+
+
+# ECMA-376 CT_PPrBase child sequence (subset that we touch). Word is lenient
+# about order but strict validators (and some consumers) are not, and helpers
+# above append new children at the end (e.g. w:spacing after w:jc).
+_PPR_ORDER = [
+    "pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr",
+    "widowControl", "numPr", "suppressLineNumbers", "pBdr", "shd", "tabs",
+    "suppressAutoHyphens", "kinsoku", "wordWrap", "overflowPunct",
+    "topLinePunct", "autoSpaceDE", "autoSpaceDN", "bidi", "adjustRightInd",
+    "snapToGrid", "spacing", "ind", "contextualSpacing", "mirrorIndents",
+    "suppressOverlap", "jc", "textDirection", "textAlignment",
+    "textboxTightWrap", "outlineLvl", "divId", "cnfStyle", "rPr", "sectPr",
+    "pPrChange",
+]
+_PPR_RANK = {_w(tag): i for i, tag in enumerate(_PPR_ORDER)}
+
+
+def normalize_ppr_order(root) -> int:
+    """Reorder each w:pPr's children into schema order; returns count fixed."""
+    fixed = 0
+    for ppr in root.iter(_w("pPr")):
+        children = list(ppr)
+        ordered = sorted(
+            children, key=lambda c: _PPR_RANK.get(c.tag, len(_PPR_ORDER))
+        )
+        if ordered != children:
+            for c in children:
+                ppr.remove(c)
+            for c in ordered:
+                ppr.append(c)
+            fixed += 1
+    return fixed
 
 
 def _set_border(parent, tag: str, val: str, sz: int = 4) -> None:
@@ -132,40 +165,143 @@ def tighten_table_rows(root) -> int:
     return hits
 
 
+def _run_text(r) -> str:
+    return "".join(t.text or "" for t in r.findall(_w("t")))
+
+
+def _set_run_text(r, text: str) -> None:
+    """Replace a run's text (keeps one w:t; preserves leading/trailing spaces)."""
+    ts = r.findall(_w("t"))
+    if not ts:
+        if not text:
+            return
+        ts = [etree.SubElement(r, _w("t"))]
+    for extra in ts[1:]:
+        r.remove(extra)
+    t = ts[0]
+    t.text = text
+    space = "{http://www.w3.org/XML/1998/namespace}space"
+    if text[:1].isspace() or text[-1:].isspace():
+        t.set(space, "preserve")
+    else:
+        t.attrib.pop(space, None)
+
+
+def _ensure_rpr(r):
+    rpr = r.find(_w("rPr"))
+    if rpr is None:
+        rpr = etree.Element(_w("rPr"))
+        r.insert(0, rpr)  # CT_R: rPr must be the first child
+    return rpr
+
+
+def _set_run_bold(r, bold: bool = True) -> None:
+    rpr = _ensure_rpr(r)
+    b = rpr.find(_w("b"))
+    if bold:
+        if b is None:
+            b = etree.Element(_w("b"))
+            # CT_RPr order: rStyle, rFonts, b, ... -> insert after leading rStyle/rFonts
+            idx = 0
+            while idx < len(rpr) and rpr[idx].tag in (_w("rStyle"), _w("rFonts")):
+                idx += 1
+            rpr.insert(idx, b)
+        else:
+            b.attrib.pop(_w("val"), None)
+    elif b is not None:
+        b.set(_w("val"), "0")
+
+
+def _ancestor_paragraph(node):
+    parent = node.getparent()
+    while parent is not None:
+        if parent.tag == _w("p"):
+            return parent
+        parent = parent.getparent()
+    return None
+
+
+def _paragraph_text(p) -> str:
+    return "".join(t.text or "" for t in p.iter(_w("t")))
+
+
 def _style_of(p) -> str | None:
     st = p.find(f"{_w('pPr')}/{_w('pStyle')}")
     return st.get(_w("val")) if st is not None else None
 
 
+def _split_runs_at(runs: list, pos: int) -> int:
+    """Ensure a run boundary at text offset ``pos``; return run index there."""
+    acc = 0
+    for i, r in enumerate(runs):
+        txt = _run_text(r)
+        ln = len(txt)
+        if pos == acc:
+            return i
+        if acc < pos < acc + ln:
+            prefix, suffix = txt[: pos - acc], txt[pos - acc :]
+            tail = deepcopy(r)
+            _set_run_text(r, prefix)
+            _set_run_text(tail, suffix)
+            parent = r.getparent()
+            parent.insert(parent.index(r) + 1, tail)
+            runs.insert(i + 1, tail)
+            return i + 1
+        acc += ln
+    return len(runs)
+
+
 def style_caption_labels(root) -> int:
-    """题注标签加粗并用 1em 间隔（对应 labelfont=bf, labelsep=quad）。"""
-    import re
+    """题注标签加粗并用 1em 间隔（对应 labelfont=bf, labelsep=quad）。
+
+    Works whatever the run layout: a caption whose label, colon and body sit in
+    one ``w:r`` is split so only the label is bold and ``图 1：说明`` becomes
+    ``图 1`` + U+3000 + ``说明``.
+    """
     hits = 0
     for p in root.iter(_w("p")):
         if _style_of(p) != "Caption":
             continue
-        text = "".join(t.text or "" for t in p.iter(_w("t")))
+        runs = [r for r in p.iter(_w("r")) if _run_text(r)]
+        text = "".join(_run_text(r) for r in runs)
         m = re.match(r"^\s*(图|表)\s*\d+", text)
         if not m:
             continue
-        label_len = len(m.group(0))
-        acc = 0
-        widened = False
-        for r in p.iter(_w("r")):
-            t = r.find(_w("t"))
-            s = (t.text or "") if t is not None else ""
-            if not s:
-                continue
-            if acc < label_len:
-                rpr = _get_or_make(r, "rPr")
-                if rpr.find(_w("b")) is None:
-                    rpr.append(etree.Element(_w("b")))
-                hits += 1
-            elif not widened and s.strip() == "":
-                t.text = "\u3000"
-                widened = True
-            acc += len(s)
+        start, end = m.span()
+        i0 = _split_runs_at(runs, start)
+        i1 = _split_runs_at(runs, end)
+        for r in runs[i0:i1]:
+            _set_run_bold(r, True)
+        # Normalise the separator after the label to one U+3000 (labelsep=quad):
+        # consume spaces / colon (half or full width) at the start of the tail.
+        if i1 < len(runs):
+            tail_text = "".join(_run_text(r) for r in runs[i1:])
+            if tail_text.strip():
+                sep = re.match(r"^[ \t:：\u3000]*", tail_text)
+                consumed = sep.end() if sep else 0
+                place = "\u3000"
+                for r in runs[i1:]:
+                    txt = _run_text(r)
+                    if consumed >= len(txt):
+                        consumed -= len(txt)
+                        if place:
+                            _set_run_text(r, place)
+                            place = ""
+                        else:
+                            _set_run_text(r, "")
+                    else:
+                        rest = txt[consumed:]
+                        consumed = 0
+                        if place:
+                            _set_run_text(r, place + rest)
+                            place = ""
+                        else:
+                            _set_run_text(r, rest)
+        hits += 1
     return hits
+
+
+_LABEL_PARA_STYLES = {"Caption", "Abstract", "Title", "Subtitle"}
 
 
 def localize_labels(root) -> int:
@@ -177,6 +313,17 @@ def localize_labels(root) -> int:
         stripped = text.strip()
         if stripped not in LABELS:
             continue
+        p = _ancestor_paragraph(t)
+        if p is not None:
+            if _in_table(p):
+                continue  # a data cell that happens to contain "Table"
+            style = _style_of(p) or ""
+            styled = style.startswith("Heading") or style in _LABEL_PARA_STYLES
+            # A Normal paragraph gets translated only when the label is its whole
+            # text (TOC headings like "Contents"); an English prose sentence
+            # containing the word "Figure"/"Table" stays untouched.
+            if not styled and _paragraph_text(p).strip() != stripped:
+                continue
         lead = text[: len(text) - len(text.lstrip())]
         trail = text[len(text.rstrip()) :]
         t.text = lead + LABELS[stripped] + trail
@@ -197,11 +344,39 @@ def caption_separators(root) -> int:
     return hits
 
 
-def strip_heading_numbers(root) -> int:
+#: Headings whose text already carries its own numbering ("一、", "（一）", "1.2",
+#: "第一章", ...). Only these must lose Word's automatic number under --cn; a
+#: plain numbered LaTeX section ("Introduction") keeps its auto number.
+_NUMBERED_HEADING_TEXT_RE = re.compile(
+    r"^\s*(?:"
+    r"[一二三四五六七八九十百]+[、.．]"
+    r"|[（(][一二三四五六七八九十百\d]+[）)]"
+    r"|第[一二三四五六七八九十百\d]+[章节篇部分]"
+    r"|\d+(?:[.．]\d+)*[、.．]\s*"
+    r"|\d+(?:[.．]\d+)+"
+    r"|[A-Z][.、]\s+"
+    r")"
+)
+
+
+def _numbered_heading_text(p) -> bool:
+    text = "".join(t.text or "" for t in p.iter(_w("t")))
+    return bool(_NUMBERED_HEADING_TEXT_RE.match(text))
+
+
+def strip_heading_numbers(root, only_if_text_numbered: bool = False) -> int:
+    """Remove auto numbering from Heading paragraphs.
+
+    ``only_if_text_numbered`` restricts it to headings whose own text already
+    starts with a number ("一、问题", "1.1 背景"): safe for --cn. Without it
+    every Heading loses its auto number (the explicit CLI switch).
+    """
     hits = 0
     for p in root.iter(_w("p")):
         style = _style_of(p) or ""
         if not style.startswith("Heading"):
+            continue
+        if only_if_text_numbered and not _numbered_heading_text(p):
             continue
         pPr = p.find(_w("pPr"))
         if pPr is None:
@@ -243,6 +418,43 @@ def indent_body(root, chars: int) -> int:
         ind = _get_or_make(pPr, "ind")
         ind.set(_w("firstLineChars"), str(chars * 100))
         ind.set(_w("firstLine"), str(chars * 210))
+        hits += 1
+    return hits
+
+
+def hang_references(root, chars: int = 2) -> int:
+    """参考文献条目用悬挂缩进（对应 LaTeX 的 \\hangindent=2em\\hangafter=1）。
+
+    从“参考文献”标题后的第一段开始，到文末（或下一个一级标题）为止。
+    """
+    body = root.find(_w("body"))
+    if body is None:
+        return 0
+    hits = 0
+    in_refs = False
+    twips = str(chars * 210)
+    for p in body.iter(_w("p")):
+        text = "".join(t.text or "" for t in p.iter(_w("t"))).strip()
+        if not in_refs:
+            if text.replace(" ", "") == "参考文献":
+                in_refs = True
+            continue
+        if (_style_of(p) or "").startswith("Heading"):
+            break
+        if not text:
+            continue
+        pPr = _get_or_make(p, "pPr")
+        ind = pPr.find(_w("ind"))
+        if ind is None:
+            ind = etree.SubElement(pPr, _w("ind"))
+        # A bibliography paragraph tex2word already laid out (numeric \bibitem
+        # entries: left/hanging 480 matching [1]\t) keeps its own indent.
+        if ind.get(_w("left")) is not None or ind.get(_w("hanging")) is not None:
+            continue
+        for attr in ("firstLine", "firstLineChars"):
+            ind.attrib.pop(_w(attr), None)
+        ind.set(_w("left"), twips)
+        ind.set(_w("hanging"), twips)
         hits += 1
     return hits
 
@@ -384,7 +596,8 @@ def fix_table_widths(root) -> int:
         wsum = sum(weights) or len(weights)
         widths = [w if w else max(int(twips * weights[i] / wsum), 1000) for i, w in enumerate(widths)]
 
-        # 尽量不窄于 1000 twips（约 5 个半角字符）；超版心时从最宽的列里扣
+        # 尽量不窄于 1000 twips（约 5 个半角字符）；超版心时从最宽的列里扣。
+        # 分配截断余数，保证 sum(widths) 真正降到版心宽度以内。
         total = sum(widths)
         excess = total - twips
         if excess > 0:
@@ -394,20 +607,42 @@ def fix_table_widths(root) -> int:
                     break
                 room = sum(widths[i] - 1000 for i in wide)
                 take = min(excess, room)
-                for i in wide:
-                    cut = int((widths[i] - 1000) * take / room)
-                    widths[i] -= cut
-                excess -= take
+                raw = [(widths[i] - 1000) * take / room for i in wide]
+                cuts = [int(x) for x in raw]
+                rem = take - sum(cuts)
+                order = sorted(range(len(wide)), key=lambda k: raw[k] - cuts[k], reverse=True)
+                for k in order[:rem]:
+                    cuts[k] += 1
+                for k, i in enumerate(wide):
+                    widths[i] -= cuts[k]
+                if take <= 0:
+                    break
+                excess = sum(widths) - twips
             total = sum(widths)
         for c, w in zip(cols, widths):
             c.set(_w("w"), str(w))
 
+        page_twips = 15840
+        if sect is not None:
+            pg = sect.find(_w("pgSz"))
+            mar = sect.find(_w("pgMar"))
+            if pg is not None:
+                page_twips = int(pg.get(_w("h"), "15840"))
+                if mar is not None:
+                    page_twips -= int(mar.get(_w("top"), "1440")) + int(
+                        mar.get(_w("bottom"), "1440")
+                    )
         for tr in tbl.findall(_w("tr")):
             trPr = tr.find(_w("trPr"))
             if trPr is None:
                 trPr = etree.Element(_w("trPr"))
                 tr.insert(0, trPr)
-            if trPr.find(_w("cantSplit")) is None:
+            # A row taller than the page cannot honour cantSplit (Word would
+            # clip it); only pin rows safely shorter than the text area.
+            if (
+                trPr.find(_w("cantSplit")) is None
+                and not _row_likely_taller_than_page(tr, widths, page_twips)
+            ):
                 trPr.insert(0, etree.Element(_w("cantSplit")))
 
         tblPr = tbl.find(_w("tblPr"))
@@ -430,6 +665,41 @@ def fix_table_widths(root) -> int:
     return changed
 
 
+def _row_likely_taller_than_page(tr, widths: list[int], page_twips: int) -> bool:
+    """粗估行高是否可能超过版心高度（超过时不应加 cantSplit）。
+
+    以 10pt 字号、每半角单位约 200 twips、行高 360 twips 估算；宁可高估。
+    """
+    import unicodedata
+
+    limit = int(page_twips * 0.85)
+    col = 0
+    cells = tr.findall(_w("tc"))
+    for tc in cells:
+        tcpr = tc.find(_w("tcPr"))
+        span = 1
+        if tcpr is not None:
+            gs = tcpr.find(_w("gridSpan"))
+            if gs is not None:
+                try:
+                    span = max(int(gs.get(_w("val"), "1")), 1)
+                except ValueError:
+                    span = 1
+        col_w = sum(widths[col : col + span]) or 1000
+        col += span
+        cap = max((col_w - 180) // 200, 1)
+        lines = 0
+        for p in tc.findall(_w("p")):
+            text = "".join(t.text or "" for t in p.iter(_w("t")))
+            units = sum(
+                2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in text
+            )
+            lines += max(1, -(-units // cap))
+        if lines * 360 + 80 > limit:
+            return True
+    return False
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("input")
@@ -448,6 +718,7 @@ def main() -> int:
     ap.add_argument("--line-spacing", type=float, default=None, help="行距倍数")
     args = ap.parse_args()
 
+    explicit_strip_numbers = args.strip_heading_numbers
     if args.cn:
         args.caption_space = True
         args.strip_heading_numbers = True
@@ -481,11 +752,14 @@ def main() -> int:
             stats["captions"] = caption_separators(root)
             style_caption_labels(root)
         if args.strip_heading_numbers:
-            stats["heads"] = strip_heading_numbers(root)
+            stats["heads"] = strip_heading_numbers(
+                root, only_if_text_numbered=args.cn and not explicit_strip_numbers
+            )
         if args.center_title:
             stats["titles"] = center_title(root, args.title_size)
         if args.indent_chars:
             stats["indent"] = indent_body(root, args.indent_chars)
+        hang_references(root)
         if args.three_line:
             stats["tables"] = three_line_tables(root)
         if args.fit_tables:
@@ -503,9 +777,22 @@ def main() -> int:
                 data["[Content_Types].xml"] = etree.tostring(
                     ct, xml_declaration=True, encoding="UTF-8", standalone=True
                 )
+        normalize_ppr_order(root)
         data["word/document.xml"] = etree.tostring(
             root, xml_declaration=True, encoding="UTF-8", standalone=True
         )
+
+    if not args.no_labels:
+        # Also localize standalone labels in headers/footers (e.g. a running
+        # head "References"), not only the main document part.
+        for name in list(data):
+            if re.match(r"^word/(?:header|footer)[^/]*\.xml$", name):
+                hroot = etree.fromstring(data[name])
+                if localize_labels(hroot):
+                    stats["labels"] += 1
+                    data[name] = etree.tostring(
+                        hroot, xml_declaration=True, encoding="UTF-8", standalone=True
+                    )
 
     if "word/styles.xml" in data and (args.body_size or args.line_spacing):
         sroot = etree.fromstring(data["word/styles.xml"])
