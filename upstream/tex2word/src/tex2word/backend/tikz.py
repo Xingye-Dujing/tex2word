@@ -75,6 +75,22 @@ _CJK_SELF_DEF_RE = re.compile(
     r"\\(?:songti|heiti|kaishu|fangsong)\b"
     r"|\\(?:def|let)\s*\\(?:songti|heiti|kaishu|fangsong)\b"
 )
+# A ctex* document class (ctexart/ctexrep/ctexbook/ctexbeamer). Even without
+# any explicit \setCJK... line the class supplies the CJK font setup, so the
+# standalone TikZ build has to load ctex too (otherwise Chinese node text is
+# silently dropped as missing glyphs).
+_CTEX_CLASS_RE = re.compile(
+    r"\\documentclass\s*(?:\[([^\]]*)\])?\s*\{\s*(ctex[a-z]*)\s*\}"
+)
+
+
+def _ctex_class_fontset(preamble: str) -> str | None:
+    """The ``fontset=<name>`` option given to a ctex* document class, if any."""
+    m = _CTEX_CLASS_RE.search(preamble)
+    if not m or not m.group(1):
+        return None
+    fs = re.search(r"fontset\s*=\s*([^,\]\s]+)", m.group(1))
+    return fs.group(1) if fs else None
 # Figure-local definitions outside the pictures that they may rely on.
 _LOCAL_DEF = re.compile(
     r"^\s*\\(definecolor|colorlet|tikzset|pgfplotsset|tikzstyle|usetikzlibrary)\b"
@@ -238,12 +254,16 @@ def build_standalone(picture: str, preamble: str = "", *, unicode_engine: bool =
     # font setup lines that follow (and node text using \heiti/\zihao) work.
     if (
         unicode_engine
-        and _CJK_SETUP_RE.search(preamble)
+        and (_CJK_SETUP_RE.search(preamble) or _CTEX_CLASS_RE.search(preamble))
         and not re.search(r"\\usepackage\b[^\n]*\{(?:ctex|xeCJK)\}", filtered)
     ):
         # A paper that defines \songti/\heiti itself was written for a ctex
         # class with fontset=none; loading the default fontset would clash.
-        opt = "[fontset=none]" if _CJK_SELF_DEF_RE.search(preamble) else ""
+        if _CJK_SELF_DEF_RE.search(preamble):
+            opt = "[fontset=none]"
+        else:
+            fontset = _ctex_class_fontset(preamble)
+            opt = f"[fontset={fontset}]" if fontset else ""
         filtered = f"\\usepackage{opt}{{ctex}}\n" + filtered
     return "\n".join(
         [

@@ -189,6 +189,19 @@ def test_standalone_ctex_uses_fontset_none_when_paper_defines_own_switches():
     assert std.index(r"\usepackage[fontset=none]{ctex}") < std.index(r"\newcommand*{\songti}")
 
 
+def test_standalone_reloads_ctex_for_ctex_class_without_explicit_font_setup():
+    preamble = "\\documentclass{ctexart}\n\\usepackage{tikz}"
+    std = tikz.build_standalone(AXIS_PIC, preamble, unicode_engine=True)
+    assert r"\usepackage{ctex}" in std
+    assert r"\usepackage[fontset=none]{ctex}" not in std
+
+
+def test_standalone_preserves_ctex_class_fontset_option():
+    preamble = "\\documentclass[11pt,fontset=fandol]{ctexart}\n\\usepackage{tikz}"
+    std = tikz.build_standalone(AXIS_PIC, preamble, unicode_engine=True)
+    assert r"\usepackage[fontset=fandol]{ctex}" in std
+
+
 def test_standalone_does_not_duplicate_explicit_ctex_package():
     preamble = "\n".join([
         r"\usepackage{ctex}",
