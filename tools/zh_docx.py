@@ -76,24 +76,70 @@ _PPR_ORDER = [
     "textboxTightWrap", "outlineLvl", "divId", "cnfStyle", "rPr", "sectPr",
     "pPrChange",
 ]
-_PPR_RANK = {_w(tag): i for i, tag in enumerate(_PPR_ORDER)}
+
+
+_RPR_ORDER = [
+    "rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps",
+    "strike", "dstrike", "outline", "shadow", "emboss", "imprint",
+    "noProof", "snapToGrid", "vanish", "webHidden", "color", "spacing",
+    "w", "kern", "position", "sz", "szCs", "highlight", "u", "effect",
+    "bdr", "shd", "fitText", "vertAlign", "rtl", "cs", "em", "lang",
+    "eastAsianLayout", "specVanish", "oMath",
+]
+_TBLPR_ORDER = [
+    "tblStyle", "tblpPr", "tblOverlap", "bidiVisual", "tblStyleRowBandSize",
+    "tblStyleColBandSize", "tblW", "jc", "tblCellSpacing", "tblInd",
+    "tblBorders", "shd", "tblLayout", "tblCellMar", "tblLook", "tblCaption",
+    "tblDescription", "tblPrChange",
+]
+_TRPR_ORDER = [
+    "cnfStyle", "divId", "gridBefore", "gridAfter", "wBefore", "wAfter",
+    "cantSplit", "trHeight", "tblHeader", "tblCellSpacing", "jc", "hidden",
+    "ins", "del", "trPrChange",
+]
+_TCPR_ORDER = [
+    "cnfStyle", "tcW", "gridSpan", "hMerge", "vMerge", "tcBorders", "shd",
+    "noWrap", "tcMar", "textDirection", "tcFitText", "vAlign", "hideMark",
+    "cellIns", "cellDel", "cellMerge", "tcPrChange",
+]
+_PROPERTY_ORDERS = {
+    "pPr": _PPR_ORDER,
+    "rPr": _RPR_ORDER,
+    "tblPr": _TBLPR_ORDER,
+    "trPr": _TRPR_ORDER,
+    "tcPr": _TCPR_ORDER,
+}
+
+
+def _normalize_children(root, local: str, order: list[str]) -> int:
+    rank = {_w(name): i for i, name in enumerate(order)}
+    n = len(order)
+    fixed = 0
+    for el in root.iter(_w(local)):
+        children = list(el)
+        # Sort only known WordprocessingML properties; unknown children (e.g.
+        # w14 extensions) keep their relative order at the end.
+        ordered = sorted(children, key=lambda c: rank.get(c.tag, n))
+        if ordered != children:
+            for c in children:
+                el.remove(c)
+            for c in ordered:
+                el.append(c)
+            fixed += 1
+    return fixed
 
 
 def normalize_ppr_order(root) -> int:
-    """Reorder each w:pPr's children into schema order; returns count fixed."""
-    fixed = 0
-    for ppr in root.iter(_w("pPr")):
-        children = list(ppr)
-        ordered = sorted(
-            children, key=lambda c: _PPR_RANK.get(c.tag, len(_PPR_ORDER))
-        )
-        if ordered != children:
-            for c in children:
-                ppr.remove(c)
-            for c in ordered:
-                ppr.append(c)
-            fixed += 1
-    return fixed
+    """Reorder pPr children into schema order; returns count fixed."""
+    return _normalize_children(root, "pPr", _PPR_ORDER)
+
+
+def normalize_property_order(root) -> int:
+    """Reorder pPr/rPr/tblPr/trPr/tcPr children into ECMA-376 schema order."""
+    return sum(
+        _normalize_children(root, local, order)
+        for local, order in _PROPERTY_ORDERS.items()
+    )
 
 
 def _set_border(parent, tag: str, val: str, sz: int = 4) -> None:
@@ -107,14 +153,29 @@ def _set_border(parent, tag: str, val: str, sz: int = 4) -> None:
         el.set(_w("color"), "auto")
 
 
+def _borders_all_hidden(borders) -> bool:
+    """True when a table explicitly has all six border sides set to nil/none."""
+    sides = ("top", "left", "bottom", "right", "insideH", "insideV")
+    nodes = [borders.find(_w(s)) for s in sides]
+    if any(n is None for n in nodes):
+        return False
+    return all((n.get(_w("val")) or "") in ("nil", "none") for n in nodes)
+
+
 def three_line_tables(root) -> int:
-    """把整表全框线改成三线表：顶线/底线加粗，去掉竖线与内部横线，表头下单线。"""
+    """把整表全框线改成三线表：顶线/底线加粗，去掉竖线与内部横线，表头下单线。
+
+    原本显式无框线的表格（如 side-by-side minipage 布局表）保持无框线。
+    """
     count = 0
     for tbl in root.iter(_w("tbl")):
         tblPr = tbl.find(_w("tblPr"))
         if tblPr is None:
             tblPr = etree.Element(_w("tblPr"))
             tbl.insert(0, tblPr)
+        borders = tblPr.find(_w("tblBorders"))
+        if borders is not None and _borders_all_hidden(borders):
+            continue
         borders = _get_or_make(tblPr, "tblBorders")
         _set_border(borders, "top", "single", 8)
         _set_border(borders, "bottom", "single", 8)
@@ -352,8 +413,9 @@ _NUMBERED_HEADING_TEXT_RE = re.compile(
     r"[一二三四五六七八九十百]+[、.．]"
     r"|[（(][一二三四五六七八九十百\d]+[）)]"
     r"|第[一二三四五六七八九十百\d]+[章节篇部分]"
-    r"|\d+(?:[.．]\d+)*[、.．]\s*"
+    r"|\d+(?:[.．]\d+)*[、.．)]\s*"
     r"|\d+(?:[.．]\d+)+"
+    r"|\d+\s+"
     r"|[A-Z][.、]\s+"
     r")"
 )
@@ -412,6 +474,8 @@ def indent_body(root, chars: int) -> int:
         if not "".join(t.text or "" for t in p.iter(_w("t"))).strip():
             continue
         pPr = _get_or_make(p, "pPr")
+        if pPr.find(_w("numPr")) is not None:
+            continue  # numbered/bulleted list item: no first-line body indent
         jc = pPr.find(_w("jc"))
         if jc is not None and jc.get(_w("val")) in ("center", "end", "right"):
             continue
@@ -486,12 +550,19 @@ def body_defaults(styles_root, size_pt: float | None, line: float | None) -> int
 
 
 def add_page_numbers(root_doc, root_rels, root_ct) -> bool:
-    """加页脚 PAGE 域；返回是否改动。"""
-    body = root_doc.find(_w("body"))
-    sect = body.find(_w("sectPr")) if body is not None else None
-    if sect is None:
-        return False
-    if sect.find(_w("footerReference")) is not None:
+    """加页脚 PAGE 域；返回是否改动。
+
+    多节文档（例如 twocolumn + figure* 的连续分节）每个 sectPr 都要有
+    footerReference，否则只有最后一节显示页码；已有 footerReference 的节保留原样。
+    """
+    def has_default_footer(sect) -> bool:
+        return any(
+            (fr.get(_w("type")) or "default") == "default"
+            for fr in sect.findall(_w("footerReference"))
+        )
+
+    sects = [s for s in root_doc.iter(_w("sectPr")) if not has_default_footer(s)]
+    if not sects:
         return False
 
     pkg_rel = "{http://schemas.openxmlformats.org/package/2006/relationships}Relationship"
@@ -505,10 +576,20 @@ def add_page_numbers(root_doc, root_rels, root_ct) -> bool:
     el.set("Type", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer")
     el.set("Target", "footer1.xml")
 
-    ref = etree.Element(_w("footerReference"))
-    ref.set(_w("type"), "default")
-    ref.set(f"{{{R}}}id", rel_id)
-    sect.insert(0, ref)
+    ref_tag = _w("footerReference")
+    for sect in sects:
+        ref = etree.Element(ref_tag)
+        ref.set(_w("type"), "default")
+        ref.set(f"{{{R}}}id", rel_id)
+        # headerReference/footerReference must come before the other sectPr
+        # children, after any existing header/footer references.
+        idx = 0
+        for i, child in enumerate(sect):
+            if child.tag in (_w("headerReference"), ref_tag):
+                idx = i + 1
+            else:
+                break
+        sect.insert(idx, ref)
 
     ct = "{http://schemas.openxmlformats.org/package/2006/content-types}"
     ov = etree.SubElement(root_ct, f"{ct}Override")
@@ -777,7 +858,7 @@ def main() -> int:
                 data["[Content_Types].xml"] = etree.tostring(
                     ct, xml_declaration=True, encoding="UTF-8", standalone=True
                 )
-        normalize_ppr_order(root)
+        normalize_property_order(root)
         data["word/document.xml"] = etree.tostring(
             root, xml_declaration=True, encoding="UTF-8", standalone=True
         )

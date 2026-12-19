@@ -103,6 +103,21 @@ def test_hang_references_keeps_existing_numeric_bibliography_indent():
     assert ind1.get(f"{W}left") == "420" and ind1.get(f"{W}hanging") == "420"
 
 
+def test_strip_heading_numbers_smart_mode_detects_plain_arabic_prefix():
+    root = _body(
+        _p("1 Introduction", style="Heading1"),
+        _p("2 相关工作", style="Heading1"),
+        _p("2026年展望", style="Heading1"),  # no separator after 2026 -> keep numPr
+    )
+    for p in root.iter(f"{W}p"):
+        etree.SubElement(p.find(f"{W}pPr"), f"{W}numPr")
+    assert zh.strip_heading_numbers(root, only_if_text_numbered=True) == 2
+    paras = root.find(f"{W}body").findall(f"{W}p")
+    assert paras[0].find(f"{W}pPr/{W}numPr") is None
+    assert paras[1].find(f"{W}pPr/{W}numPr") is None
+    assert paras[2].find(f"{W}pPr/{W}numPr") is not None
+
+
 def test_strip_heading_numbers_smart_mode_keeps_real_numbered_sections():
     root = _body(
         _p("Introduction", style="Heading1"),
@@ -139,6 +154,163 @@ def _caption_p(text: str, style: str = "Caption"):
     r = etree.SubElement(p, f"{W}r")
     etree.SubElement(r, f"{W}t").text = text
     return p
+
+
+def test_three_line_tables_skips_borderless_layout_table():
+    def make_table(vals):
+        tbl = etree.Element(f"{W}tbl")
+        pr = etree.SubElement(tbl, f"{W}tblPr")
+        b = etree.SubElement(pr, f"{W}tblBorders")
+        for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
+            etree.SubElement(b, f"{W}{side}").set(f"{W}val", vals)
+        tr = etree.SubElement(tbl, f"{W}tr")
+        etree.SubElement(tr, f"{W}tc")
+        return tbl
+
+    root = _body(make_table("nil"), make_table("single"))
+    assert zh.three_line_tables(root) == 1
+    tbls = root.find(f"{W}body").findall(f"{W}tbl")
+    layout_borders = tbls[0].find(f"{W}tblPr/{W}tblBorders")
+    assert all(c.get(f"{W}val") == "nil" for c in layout_borders)
+    normal_borders = tbls[1].find(f"{W}tblPr/{W}tblBorders")
+    assert normal_borders.find(f"{W}top").get(f"{W}val") == "single"
+    assert normal_borders.find(f"{W}insideV").get(f"{W}val") == "none"
+
+
+def test_add_page_numbers_covers_every_section_and_skips_existing_footer():
+    rel_ns = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+    ct_ns = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+    body = etree.Element(f"{W}body")
+    p1 = etree.SubElement(body, f"{W}p")
+    ppr1 = etree.SubElement(p1, f"{W}pPr")
+    sect1 = etree.SubElement(ppr1, f"{W}sectPr")
+    hdr = etree.SubElement(sect1, f"{W}headerReference")
+    hdr.set(f"{W}type", "default")
+    hdr.set("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id", "rIdH")
+    # second section already has its own footer -> keep it untouched
+    p2 = etree.SubElement(body, f"{W}p")
+    ppr2 = etree.SubElement(p2, f"{W}pPr")
+    sect2 = etree.SubElement(ppr2, f"{W}sectPr")
+    ftr = etree.SubElement(sect2, f"{W}footerReference")
+    ftr.set(f"{W}type", "default")
+    ftr.set("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id", "rIdX")
+    # third section has a first-page-only footer -> still needs a default one;
+    # fourth section and final body sectPr have no footer yet
+    p3 = etree.SubElement(body, f"{W}p")
+    ppr3 = etree.SubElement(p3, f"{W}pPr")
+    sect3 = etree.SubElement(ppr3, f"{W}sectPr")
+    first_ftr = etree.SubElement(sect3, f"{W}footerReference")
+    first_ftr.set(f"{W}type", "first")
+    first_ftr.set("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id", "rIdFirst")
+    p4 = etree.SubElement(body, f"{W}p")
+    ppr4 = etree.SubElement(p4, f"{W}pPr")
+    sect4 = etree.SubElement(ppr4, f"{W}sectPr")
+    final = etree.SubElement(body, f"{W}sectPr")
+    root = etree.Element(f"{W}document")
+    root.append(body)
+    rels = etree.Element(f"{rel_ns}Relationships")
+    ct = etree.Element(f"{ct_ns}Types")
+    assert zh.add_page_numbers(root, rels, ct) is True
+    for sect in (sect1, sect3, sect4, final):
+        refs = sect.findall(f"{W}footerReference")
+        default = [r for r in refs if (r.get(f"{W}type") or "default") == "default"]
+        assert len(default) == 1
+        assert default[0].get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id") == "rId1"
+    assert sect2.find(f"{W}footerReference").get(
+        "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+    ) == "rIdX"
+    # existing first-page footer stays and precedes the added default footer
+    assert [r.get(f"{W}type") for r in sect3.findall(f"{W}footerReference")] == ["first", "default"]
+    # headerReference stays before the inserted footerReference in section 1
+    tags = [c.tag.split("}")[1] for c in sect1]
+    assert tags == ["headerReference", "footerReference"]
+    assert len(rels) == 1 and len(ct) == 1
+    assert zh.add_page_numbers(root, rels, ct) is False
+
+
+def test_indent_body_skips_numbered_list_items():
+    p = _p("列表条目", style="Normal")
+    ppr = p.find(f"{W}pPr")
+    num = etree.SubElement(ppr, f"{W}numPr")
+    etree.SubElement(num, f"{W}ilvl").set(f"{W}val", "0")
+    etree.SubElement(num, f"{W}numId").set(f"{W}val", "1")
+    root = _body(p, _p("普通正文", style="Normal"))
+    assert zh.indent_body(root, 2) == 1
+    paras = root.find(f"{W}body").findall(f"{W}p")
+    assert paras[0].find(f"{W}pPr/{W}ind") is None
+    assert paras[1].find(f"{W}pPr/{W}ind") is not None
+
+
+def test_cn_postprocess_keeps_tblpr_tcpr_schema_order_on_existing_props(tmp_path, monkeypatch):
+    import io
+    from tex2word import convert_source
+    from tex2word.validate import validate_docx
+
+    raw = convert_source(
+        r"\begin{document}\begin{table}\begin{tabular}{ll}a&b\\1&2\end{tabular}\end{table}\end{document}"
+    ).docx
+
+    def add_props(xml: bytes) -> bytes:
+        root = etree.fromstring(xml)
+        for tblpr in root.iter(f"{W}tblPr"):
+            etree.SubElement(tblpr, f"{W}tblLook").set(f"{W}val", "04A0")
+        for tcpr in root.iter(f"{W}tcPr"):
+            # shd after tcW is schema-valid here; three_line_tables appending
+            # tcBorders after it, and fix_table_widths appending tblCellMar
+            # after tblLook, used to break the ECMA-376 child order.
+            shd = etree.SubElement(tcpr, f"{W}shd")
+            shd.set(f"{W}val", "clear")
+            shd.set(f"{W}color", "auto")
+            shd.set(f"{W}fill", "FFFF00")
+        return etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+
+    d = tmp_path / "raw.docx"
+    d.write_bytes(_rewrite_zip_part(raw, "word/document.xml", add_props))
+    assert validate_docx(d.read_bytes()) == []
+    out = tmp_path / "out.docx"
+    monkeypatch.setattr("sys.argv", ["zh_docx.py", str(d), "-o", str(out), "--cn"])
+    assert zh.main() == 0
+    assert validate_docx(out.read_bytes()) == []
+
+
+def _rewrite_zip_part(data: bytes, part: str, fn) -> bytes:
+    import io
+
+    zin = zipfile.ZipFile(io.BytesIO(data))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            payload = zin.read(info.filename)
+            if info.filename == part:
+                payload = fn(payload)
+            zout.writestr(info, payload)
+    return buf.getvalue()
+
+
+def test_normalize_property_order_all_property_types():
+    root = _body(_p("x"))
+    p = root.find(f".//{W}p")
+    r = etree.SubElement(p, f"{W}r")
+    rpr = etree.SubElement(r, f"{W}rPr")
+    etree.SubElement(rpr, f"{W}sz").set(f"{W}val", "21")
+    etree.SubElement(rpr, f"{W}rFonts").set(f"{W}ascii", "Arial")
+    tbl = etree.SubElement(root.find(f"{W}body"), f"{W}tbl")
+    tblpr = etree.SubElement(tbl, f"{W}tblPr")
+    etree.SubElement(tblpr, f"{W}tblLayout").set(f"{W}type", "fixed")
+    etree.SubElement(tblpr, f"{W}tblW").set(f"{W}w", "100")
+    tr = etree.SubElement(tbl, f"{W}tr")
+    trpr = etree.SubElement(tr, f"{W}trPr")
+    etree.SubElement(trpr, f"{W}trHeight").set(f"{W}val", "200")
+    etree.SubElement(trpr, f"{W}cantSplit")
+    tc = etree.SubElement(tr, f"{W}tc")
+    tcpr = etree.SubElement(tc, f"{W}tcPr")
+    etree.SubElement(tcpr, f"{W}shd")
+    etree.SubElement(tcpr, f"{W}tcBorders")
+    assert zh.normalize_property_order(root) == 4
+    assert [c.tag.split("}")[1] for c in rpr] == ["rFonts", "sz"]
+    assert [c.tag.split("}")[1] for c in tblpr] == ["tblW", "tblLayout"]
+    assert [c.tag.split("}")[1] for c in trpr] == ["cantSplit", "trHeight"]
+    assert [c.tag.split("}")[1] for c in tcpr] == ["tcBorders", "shd"]
 
 
 def test_style_caption_labels_splits_single_run_and_bolds_only_label():
