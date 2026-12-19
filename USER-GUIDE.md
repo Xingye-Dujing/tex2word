@@ -153,5 +153,5 @@ E:\tex2word\
 
 ## 9. 我们做过的验证
 
-- 上游测试全量最近一次 `991 passed, 12 skipped`（新增本地回归用例前）；`test_synth_probes::test_probes_match_baseline` 在 Windows `multiprocessing.fork` 失败（与改动无关）。新增用例：`upstream/tex2word/tests/test_ctex_paper_fixes.py`、`upstream/tex2word/tests/test_local_fork_regressions.py`、`tests/test_zh_docx.py`。`convert_file` 现支持 UTF-8（含 BOM）、UTF-16（带 BOM）与 GBK/GB18030 的 `.tex` 输入。
+- 上游测试全量最近一次 `1014 passed, 12 skipped` + 1 个已知 Windows 失败（`test_synth_probes::test_probes_match_baseline`，`multiprocessing.fork` 与改动无关）。新增用例：`upstream/tex2word/tests/test_ctex_paper_fixes.py`、`upstream/tex2word/tests/test_local_fork_regressions.py`、`tests/test_zh_docx.py`。`convert_file` 现支持 UTF-8（含 BOM）、UTF-16（带 BOM）与 GBK/GB18030 的 `.tex` 输入。
 - 你两份测试文件：**0 error / 0 warning**，`validate_docx` 通过；文字相似度约 **0.96 / 0.87**（扣除图内矢量文字后）；schema-valid；**TikZ 图 SVG + PNG**；Python/临时文件零 C 盘写入。

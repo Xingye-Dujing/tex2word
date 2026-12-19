@@ -26,13 +26,16 @@ verbatim / `\verb`）、`zh_docx.py` 的 `w:pPr` 顺序规范化、智能标题�
 标题/题注/整段标签并覆盖页眉页脚、表格超宽取整与超高行不加 `cantSplit`、`build_zh.cmd`
 用 `.tmp` 唯一临时文件、`convert_file` 支持 GBK/GB18030/UTF-8 BOM/UTF-16 输入，
 以及修复 `\renewcommand{\figurename|\tablename|\refname}` 因宏展开丢失而不生效。
+后续审计补修：ctex 类（无显式字体命令 / 带 fontset 选项）的 TikZ 独立编译，
+编号列表不再套正文首行缩进，`--cn` 识别 "1 Introduction" 这类纯数字前缀标题，
+`tblPr`/`tcPr`/`trPr`/`rPr` 子元素顺序规范化，无框线布局表不被改成三线表，
+多节文档每个 `sectPr` 都补默认页脚（含仅有首页页脚的节）。
 
-测试：上游套件全量最近一次 `991 passed, 12 skipped`（在新增本地回归用例之前）；
-新增 `upstream/tex2word/tests/test_ctex_paper_fixes.py`、
-`upstream/tex2word/tests/test_local_fork_regressions.py` 与 `tests/test_zh_docx.py`
-后，相关子集已通过，尚未重跑全量。已知：
-`upstream/tex2word/tests/test_synth_probes.py::test_probes_match_baseline`
-在 Windows 上因 `multiprocessing.get_context('fork')` 失败，与本补丁无关。
+测试：上游全量最近一次为 `1014 passed, 12 skipped` + 1 个已知 Windows fork
+失败（`test_synth_probes.py::test_probes_match_baseline`，与改动无关）。
+本地回归用例在 `upstream/tex2word/tests/test_ctex_paper_fixes.py`、
+`upstream/tex2word/tests/test_local_fork_regressions.py` 与 `tests/test_zh_docx.py`。
+根项目 `pytest tests`：`19 passed`。
 
 此外 `E:\tex2word\tools\zh_docx.py` 做中文排版后处理（题注汉化、去掉重复标题编号、
 首行缩进、页脚页码、五号字/1.25 行距、题目居中、三线表、列宽），因为这些不是上游的 LaTeX 语义。
